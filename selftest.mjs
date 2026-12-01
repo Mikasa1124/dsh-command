@@ -35,7 +35,7 @@ function undefinedCalls(source) {
     'Set', 'Map', 'WeakMap', 'WeakSet', 'Error', 'Proxy', 'Symbol', 'BigInt',
     'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'requestAnimationFrame',
     'fetch', 'encodeURIComponent', 'decodeURIComponent', 'parseInt', 'parseFloat', 'isNaN',
-    'structuredClone', 'queueMicrotask', 'require', 'console', 'Event', 'CustomEvent', 'MutationObserver',
+    'structuredClone', 'queueMicrotask', 'require', 'console', 'Event', 'CustomEvent', 'MutationObserver', 'WheelEvent', 'KeyboardEvent', 'PointerEvent', 'MouseEvent',
     'NodeFilter', 'URL', 'Blob', 'File', 'Image', 'AbortController', 'TextEncoder', 'TextDecoder',
     'React', 'h', 'if', 'for', 'while', 'switch', 'catch', 'typeof', 'await', 'new', 'return',
   ]);

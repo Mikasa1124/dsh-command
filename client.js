@@ -222,6 +222,48 @@
         },
       },
 
+      {
+        id: 'act-scroll-diag',
+        kind: 'action',
+        label: '诊断滚动',
+        detail: '列出候选滚动容器与可写性',
+        aliases: ['zdgd', 'scrolldiag'],
+        run: function () {
+          var seeds = [];
+          var root = null;
+          try { root = document.querySelector("[data-conversation-scroll]"); } catch (err) { root = null; }
+          if (root) {
+            seeds.push(root);
+            var desc = [];
+            try { desc = Array.prototype.slice.call(root.querySelectorAll("*")); } catch (err) { desc = []; }
+            for (var i = 0; i < desc.length && i < 2000; i += 1) {
+              if (desc[i].scrollHeight > desc[i].clientHeight + 8) seeds.push(desc[i]);
+            }
+          }
+          var report = seeds.slice(0, 8).map(function (el) {
+            var prev = el.scrollTop;
+            var writable = false;
+            try {
+              el.scrollTop = prev + 40;
+              writable = el.scrollTop !== prev;
+              el.scrollTop = prev;
+            } catch (err) { writable = false; }
+            return {
+              cls: String(el.className || "").slice(0, 34),
+              sh: el.scrollHeight,
+              ch: el.clientHeight,
+              st: Math.round(prev),
+              writable: writable,
+              overflowY: (function () {
+                try { return window.getComputedStyle(el).overflowY; } catch (e) { return "?"; }
+              })(),
+            };
+          });
+          beacon("scroll-diag", { picked: findScrollport() ? "yes" : "none", report: report });
+          return { note: "已写滚动诊断（" + report.length + " 个候选）" };
+        },
+      },
+
       { id: 'act-diag', kind: 'action', label: '写一条诊断', detail: '把当前状态写进 dsh-command-diag.log', aliases: ['xzd', 'diag'], run: 'diag' },
     ];
   }
@@ -711,10 +753,11 @@
     }
 
     // 2) 往旧的方向翻页，每翻一次都整行比对（分页列表只渲染最近一段）
+    var port = findScrollport() || scroller;
     var stall = 0;
     for (var round = 0; round < 60 && stall < 2; round += 1) {
-      var heightBefore = scroller.scrollHeight;
-      scroller.scrollTop = 0;
+      var heightBefore = port.scrollHeight;
+      port.scrollTop = 0;
       await sleep(280);
       var clicked = clickLoadEarlier();
       if (clicked) await sleep(420);
@@ -726,7 +769,7 @@
         beacon("jump-hit", { via: "row-paged", ordinal: hit.ordinal, rounds: round + 1, rows: topRows().length });
         return true;
       }
-      if (scroller.scrollHeight === heightBefore && !clicked) stall += 1; else stall = 0;
+      if (port.scrollHeight === heightBefore && !clicked) stall += 1; else stall = 0;
     }
 
     // 3) 退路：词块 + 扫屏
@@ -752,6 +795,113 @@
     });
     if (!quiet && toastFn) toastFn("翻遍了也没找到这条消息（页面上 " + topRows().length + " 行）");
     return false;
+  }
+
+  // —— 滚动容器探测 ——
+  // 有些容器报告 scrollHeight/clientHeight，但 scrollTop 赋值无效（外面套了 overflow:hidden，
+  // 真正滚的是内层元素）。所以不能靠属性猜，必须实测：赋值 → 读回 → 看是否变化。
+  var scrollportCache = null;
+
+  function canScroll(el) {
+    if (!el) return false;
+    if (el.scrollHeight <= el.clientHeight + 8) return false;
+    var prev = el.scrollTop;
+    try { el.scrollTop = prev + 40; } catch (err) { return false; }
+    var moved = el.scrollTop !== prev;
+    try { el.scrollTop = prev; } catch (err) { /* ignore */ }
+    return moved;
+  }
+
+  function findScrollport() {
+    if (scrollportCache && scrollportCache.isConnected && canScroll(scrollportCache)) return scrollportCache;
+    scrollportCache = null;
+
+    var seeds = [];
+    var root = null;
+    try { root = document.querySelector("[data-conversation-scroll]"); } catch (err) { root = null; }
+    if (!root) { try { root = document.querySelector("[data-conversation-content]"); } catch (err) { root = null; } }
+    if (!root) return null;
+
+    // 候选：自身 + 所有后代（6 层内）+ 祖先（4 层）
+    seeds.push(root);
+    var desc = [];
+    try { desc = Array.prototype.slice.call(root.querySelectorAll("*")); } catch (err) { desc = []; }
+    for (var i = 0; i < desc.length && i < 3000; i += 1) seeds.push(desc[i]);
+    var up = root.parentElement;
+    for (var u = 0; u < 4 && up; u += 1) { seeds.push(up); up = up.parentElement; }
+
+    var writable = [];
+    for (var k = 0; k < seeds.length; k += 1) {
+      var el = seeds[k];
+      // 廉价预筛：压根不可滚的直接跳过，避免对上千个节点做赋值探测
+      if (!el || el.scrollHeight <= el.clientHeight + 8) continue;
+      if (canScroll(el)) writable.push(el);
+    }
+    if (!writable.length) return null;
+
+    // 最深的那个最可能是真正的滚动层
+    writable.sort(function (a, b) { return b.scrollHeight - a.scrollHeight; });
+    scrollportCache = writable[0];
+    beacon("scrollport", {
+      cls: String(scrollportCache.className || "").slice(0, 44),
+      scrollHeight: scrollportCache.scrollHeight,
+      clientHeight: scrollportCache.clientHeight,
+      candidates: writable.length,
+    });
+    return scrollportCache;
+  }
+
+  /** 用合成 wheel 事件滚（应用里有 wheel → scrollport.scrollBy 的处理逻辑）。 */
+  function wheelScroll(el, deltaY) {
+    try {
+      var ev = new WheelEvent("wheel", { deltaY: deltaY, bubbles: true, cancelable: true });
+      el.dispatchEvent(ev);
+      return true;
+    } catch (err) {
+      return false;
+    }
+  }
+
+  /** 把元素滚到视口中间；返回实际用的手段，便于验证。 */
+  async function scrollElementIntoView(el) {
+    var port = findScrollport();
+    var viewportCenter = (window.innerHeight || 900) / 2;
+
+    // 手段 1：直接写 scrollTop（多推几次，防止被粘底逻辑抢回去）
+    if (port) {
+      for (var attempt = 0; attempt < 4; attempt += 1) {
+        var rect = el.getBoundingClientRect();
+        if (rect.top > 8 && rect.bottom < (window.innerHeight || 900) - 8) {
+          return { method: attempt === 0 ? "already-visible" : "scrollTop", top: Math.round(rect.top) };
+        }
+        var delta = rect.top - viewportCenter;
+        port.scrollTop = Math.max(0, port.scrollTop + delta);
+        await sleep(90);
+      }
+      var after = el.getBoundingClientRect();
+      if (after.top > 8 && after.bottom < (window.innerHeight || 900) - 8) {
+        return { method: "scrollTop", top: Math.round(after.top) };
+      }
+    }
+
+    // 手段 2：合成 wheel（应用自己的滚动逻辑）
+    var wheelTarget = port || conversationScroller();
+    if (wheelTarget) {
+      for (var w = 0; w < 6; w += 1) {
+        var r2 = el.getBoundingClientRect();
+        if (r2.top > 8 && r2.bottom < (window.innerHeight || 900) - 8) {
+          return { method: "wheel", top: Math.round(r2.top) };
+        }
+        wheelScroll(wheelTarget, r2.top - viewportCenter);
+        await sleep(140);
+      }
+    }
+
+    // 手段 3：scrollIntoView 兜底
+    try { el.scrollIntoView({ block: "center" }); } catch (err) { /* ignore */ }
+    await sleep(120);
+    var r3 = el.getBoundingClientRect();
+    return { method: "scrollIntoView", top: Math.round(r3.top) };
   }
 
   // 滚到某个元素，并在它上面画一个独立浮层标记。
@@ -794,34 +944,28 @@
       if (toastFn) toastFn("那句话已经不在页面上了，再搜一次");
       return false;
     }
-    var scroller = conversationScroller();
-    var sRect = scroller && scroller.getBoundingClientRect ? scroller.getBoundingClientRect() : null;
-
-    try { el.scrollIntoView({ block: "center" }); } catch (err) { /* ignore */ }
-    await sleep(80);
-
+    var how = await scrollElementIntoView(el);
+    await sleep(60);
     var rect = el.getBoundingClientRect();
-    if (scroller && !visibleIn(rect, sRect)) {
-      // 平台自己的滚动可能被「粘底」逻辑抢回去，这里直接按差值推一次
-      var delta = rect.top - (sRect.top + sRect.height / 2);
-      scroller.scrollTop = Math.max(0, scroller.scrollTop + delta);
-      await sleep(120);
-      rect = el.getBoundingClientRect();
-    }
-
-    clearHighlight();
     var label = el.getAttribute && el.getAttribute("data-dshc-label") ? el.getAttribute("data-dshc-label") : "";
     var painted = markElement(el, label);
+    var port = findScrollport();
     beacon("reveal", {
       ok: !!painted,
+      method: how.method,
       top: Math.round(rect.top),
       height: Math.round(rect.height),
-      mark: !!painted,
-      scrollTop: scroller ? Math.round(scroller.scrollTop) : -1,
-      text: String(el.textContent || "").replace(/\s+/g, " ").slice(0, 40),
-      cls: String(el.className || "").slice(0, 40),
+      inView: rect.top > 0 && rect.bottom < (window.innerHeight || 900),
+      portCls: port ? String(port.className || "").slice(0, 30) : "none",
+      scrollTop: port ? Math.round(port.scrollTop) : -1,
+      scrollHeight: port ? port.scrollHeight : -1,
+      text: String(el.textContent || "").replace(/\s+/g, " ").slice(0, 30),
     });
-    if (!quiet && toastFn) toastFn(painted ? "已定位（黄框标出）" : "找到了，但没能量出位置");
+    if (!quiet && toastFn) {
+      toastFn(how.method === "scrollTop" || how.method === "wheel" || how.method === "already-visible"
+        ? "已定位（黄框标出）"
+        : "找到了，但滚动没生效");
+    }
     return true;
   }
 
