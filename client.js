@@ -927,67 +927,111 @@
     }
   }
 
-  /** 把元素滚到视口中间；返回实际用的手段，便于验证。
-   *  教训：一次性把 scrollTop 设到几万像素外，平台会把它钳回原处（虚拟列表在 scroll 事件里纠正）。
-   *  小幅移动才被接受，所以这里分步推进，每步都重新测量。 */
+  /** 候选滚动容器：内容滚动器 + DSH 自己的滚动宿主，都试一遍。
+   *  实测只有 scrollBody 的 scrollTop 会响应写入，但保留宿主作为备选，
+   *  万一将来 DOM 结构变了还能自愈。 */
+  function scrollPorts() {
+    var out = [];
+    var body = findScrollport();
+    if (body) out.push(body);
+    var host = null;
+    try { host = document.querySelector("[data-conversation-scroll]"); } catch (err) { host = null; }
+    if (host && out.indexOf(host) < 0) out.push(host);
+    var scroller = conversationScroller();
+    if (scroller && out.indexOf(scroller) < 0) out.push(scroller);
+    return out;
+  }
+
+  /** 把元素滚到视口中间；返回实际用的手段与 trace，便于验证。
+   *  教训一：一次性设几万像素外，平台会钳回原处。
+   *  教训二：相对推进会被滚动补偿吃掉（实测只剩 4%），所以每帧复写同一绝对目标。 */
   async function scrollElementIntoView(el) {
     var viewport = window.innerHeight || 900;
+    var trace = [];
+    function rectOf() { return el.getBoundingClientRect(); }
     function inView() {
-      var r = el.getBoundingClientRect();
+      var r = rectOf();
       return r.top > 8 && r.bottom < viewport - 8;
     }
-    function contentPos() {
-      var port = findScrollport();
-      return port ? Math.round(el.getBoundingClientRect().top + port.scrollTop) : -1;
+    function note(stage, port, before, after, extra) {
+      if (trace.length >= 10) return;
+      var r = rectOf();
+      trace.push({
+        stage: stage,
+        port: port && port.className ? String(port.className).slice(0, 24) : "-",
+        from: Math.round(before),
+        to: Math.round(after),
+        top: Math.round(r.top),
+        sh: port ? port.scrollHeight : -1,
+        note: extra || "",
+      });
     }
 
-    if (inView()) return { method: "already-visible", top: Math.round(el.getBoundingClientRect().top), steps: 0 };
+    if (inView()) {
+      return { method: "already-visible", top: Math.round(rectOf().top), steps: 0, trace: trace };
+    }
 
-    // 第一手：浏览器自己找滚动祖先，近距离时最省事
+    // 第一手：浏览器自己找滚动祖先，近距离最省事
     try { el.scrollIntoView({ block: "center" }); } catch (err) { /* ignore */ }
-    await sleep(100);
-    if (inView()) return { method: "scrollIntoView", top: Math.round(el.getBoundingClientRect().top), steps: 0 };
+    await sleep(90);
+    if (inView()) {
+      return { method: "scrollIntoView", top: Math.round(rectOf().top), steps: 0, trace: trace };
+    }
 
-    var port = findScrollport() || conversationScroller();
-    if (!port) return { method: "no-port", top: Math.round(el.getBoundingClientRect().top), steps: 0 };
+    var ports = scrollPorts();
+    if (!ports.length) return { method: "no-port", top: Math.round(rectOf().top), steps: 0, trace: trace };
 
-    var steps = 0;
-    var movedBy = 0;
-    var usedWheel = false;
-    while (steps < 260) {
-      var rect = el.getBoundingClientRect();
-      if (rect.top > 8 && rect.bottom < viewport - 8) {
-        return { method: usedWheel ? "stepped-wheel" : "stepped", top: Math.round(rect.top), steps: steps, contentPos: contentPos() };
+    var frames = 0;
+    var switched = 0;
+    var port = ports[0];
+    var target = 0;
+
+    while (frames < 150) {
+      if (inView()) {
+        return {
+          method: switched ? "absolute-switched" : "absolute",
+          top: Math.round(rectOf().top),
+          steps: frames,
+          contentPos: Math.round(rectOf().top + port.scrollTop),
+          trace: trace,
+        };
       }
-      var delta = rect.top - viewport / 2;
-      var step = Math.max(-1200, Math.min(1200, delta));
+      // 目标 = 元素的「内容坐标」减去半个视口。内容坐标在滚动下不变，可反复使用。
+      var contentPos = rectOf().top + port.scrollTop;
+      target = Math.max(0, Math.min(port.scrollHeight - port.clientHeight, contentPos - viewport / 2));
       var before = port.scrollTop;
-      port.scrollTop = before + step;
-      if (port.scrollTop === before) {
-        // 写不动 → 交给应用自己的 wheel 处理逻辑
-        wheelScroll(port, step);
-        usedWheel = true;
-        await sleep(36);
-        if (port.scrollTop === before) {
-          // 两种手段都推不动，别再空转
-          break;
-        }
-      } else {
-        movedBy += 1;
+      port.scrollTop = target;
+      var after = port.scrollTop;
+      if (frames < 6) note("abs", port, before, after, Math.abs(target - after) > 2 ? "钳制" : "");
+
+      if (Math.abs(after - target) > 2 && switched < ports.length - 1) {
+        // 写不到目标值：这个容器不对，换下一个候选
+        switched += 1;
+        note("switch", ports[switched], before, after, "写不到 " + Math.round(target));
+        port = ports[switched];
+        continue;
       }
-      await sleep(12);
-      steps += 1;
+      await sleep(16);
+      frames += 1;
     }
 
-    // 最后再赌一次浏览器原生滚动（分页刚插内容、布局还在动时偶尔有用）
+    // 绝对复写 150 帧仍不到：再用合成 wheel 推一轮（应用自己的滚轮通路）
+    var p = rectOf().top - viewport / 2;
+    for (var w = 0; w < 40 && !inView(); w += 1) {
+      wheelScroll(port, Math.max(-2400, Math.min(2400, p)));
+      await sleep(40);
+      p = rectOf().top - viewport / 2;
+      if (w < 4) note("wheel", port, port.scrollTop, port.scrollTop, "top " + Math.round(rectOf().top));
+    }
+
     try { el.scrollIntoView({ block: "center" }); } catch (err) { /* ignore */ }
-    await sleep(160);
+    await sleep(140);
     return {
-      method: inView() ? "scrollIntoView-retry" : (movedBy ? "stepped-partial" : "failed"),
-      top: Math.round(el.getBoundingClientRect().top),
-      steps: steps,
-      moved: movedBy,
-      contentPos: contentPos(),
+      method: inView() ? "wheel-retry" : "failed",
+      top: Math.round(rectOf().top),
+      steps: frames,
+      contentPos: Math.round(rectOf().top + port.scrollTop),
+      trace: trace,
     };
   }
 
@@ -1062,6 +1106,7 @@
       ok: !!painted,
       method: how.method,
       steps: how.steps == null ? -1 : how.steps,
+      trace: how.trace || [],
       contentPos: how.contentPos == null ? -1 : how.contentPos,
       overlayGone: overlayGone,
       top: Math.round(rect.top),

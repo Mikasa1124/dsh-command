@@ -419,11 +419,17 @@ check('core.matchRange 能处理空白差异（拿真实偏移）', () => {
   return got === '插件  路线' ? true : '偏移错了: ' + got;
 });
 
-check('client.js 滚动改为分步推进（大步赋值会被平台钳回）', () => {
-  if (!client.includes('while (steps < 260)')) return '缺分步循环';
-  if (!client.includes('Math.max(-1200, Math.min(1200, delta))')) return '缺单步上限';
-  if (!client.includes('if (port.scrollTop === before) {')) return '缺写不动的判定';
-  if (!client.includes('wheelScroll(port, step);')) return '缺 wheel 兜底';
+check('client.js 滚动改为每帧复写绝对目标（相对推进会被补偿吃掉）', () => {
+  if (!client.includes('while (frames < 150)')) return '缺复写循环';
+  if (!client.includes('port.scrollTop = target;')) return '缺绝对写入';
+  if (!client.includes('var contentPos = rectOf().top + port.scrollTop;')) return '缺内容坐标换算';
+  if (!client.includes('Math.abs(after - target) > 2 && switched < ports.length - 1')) return '缺换容器判定';
+  return true;
+});
+
+check('client.js 滚动失败时留下 trace（记录被钳制的证据）', () => {
+  if (!client.includes('function note(stage, port, before, after, extra)')) return '缺 note';
+  if (!client.includes('trace: how.trace || []')) return '缺 trace 上报';
   return true;
 });
 
