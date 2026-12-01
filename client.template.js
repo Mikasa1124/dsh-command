@@ -41,6 +41,7 @@
   // ===== core 结束 =====
 
   var SESSIONS_API = 'api/dsh-command.sessions';
+  var SEARCH_API = 'api/dsh-command.search';
   var EXPORT_API = 'api/dsh-command.export';
 
   // 内置动作。aliases 是手写的拼音首字母，中文标签本身走子串匹配。
@@ -316,127 +317,113 @@
     return (start > 0 ? "…" : "") + flat.slice(start, end) + (end < flat.length ? "…" : "");
   }
 
-  // 一次遍历把可搜的文本节点连同小写形式缓存下来。
-  // 之后的每次按键只在这个数组里 indexOf，不再碰 DOM、不再 toLowerCase。
-  var domIndex = { at: 0, nodes: [], chars: 0, partial: false };
+  // 历史原文搜索：问宿主。DOM 里只有当前渲染的那一段，靠它搜不全。
+  function searchHistory(sessionId, query) {
+    var q = String(query || "").trim();
+    if (!q) return Promise.resolve({ hits: [], total: 0, done: true });
+    var url = SEARCH_API + "?q=" + encodeURIComponent(q) + "&limit=30";
+    if (sessionId) url += "&session=" + encodeURIComponent(sessionId);
+    return fetch(url, { headers: { accept: "application/json" } })
+      .then(function (res) { return res.json(); })
+      .then(function (data) {
+        var hits = (data && data.hits) || [];
+        return {
+          hits: hits.map(function (hit, i) {
+            return {
+              id: "hit-" + i + "-" + hit.ordinal,
+              kind: "message",
+              label: hit.snippet,
+              detail: (hit.role === "user" ? "你" : "助手") + " · 第 " + hit.ordinal + " / " + hit.total + " 条",
+              hit: hit,
+            };
+          }),
+          total: data.total || 0,
+          indexed: data.indexed || 0,
+          done: data.done !== false,
+        };
+      })
+      .catch(function (err) {
+        record("search: " + ((err && err.message) || err));
+        return { hits: [], total: 0, done: true };
+      });
+  }
 
-  function buildDomIndex() {
-    var t0 = Date.now();
-    var nodes = [];
-    var chars = 0;
-    var partial = false;
+  // 在对话区里找含这句话的元素（只搜对话面板，不碰侧栏）
+  function findElByText(needle) {
+    var target = String(needle || "").replace(/^…|…$/g, "").trim();
+    if (target.length < 4) return null;
+    var probe = target.slice(0, Math.min(24, target.length)).toLowerCase();
     var root = conversationRoot() || document.body;
     var walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, null);
     var node;
     while ((node = walker.nextNode())) {
       var text = node.nodeValue || "";
       if (text.length < 4) continue;
+      if (text.toLowerCase().indexOf(probe) < 0) continue;
       var el = node.parentElement;
       if (skipNode(el)) continue;
-      nodes.push({ el: el, text: text, lower: text.toLowerCase() });
-      chars += text.length;
-      if (nodes.length >= 30000 || chars >= 8 * 1024 * 1024) { partial = true; break; }
+      return el;
     }
-    domIndex = {
-      at: Date.now(),
-      nodes: nodes,
-      chars: chars,
-      partial: partial,
-      scope: root === document.body ? "body" : "conversation",
-    };
-    if (debugKeys()) {
-      beacon("dom-index", { ms: Date.now() - t0, nodes: nodes.length, chars: chars, partial: partial, scope: domIndex.scope });
-    }
-    return domIndex;
+    return null;
   }
 
-  var domWatcher = null;
-
-  // 面板开着的时候对话还在流式更新，索引必须跟着作废，
-  // 否则「我刚说的那句话」永远搜不到。
-  function watchConversation() {
-    if (domWatcher || typeof MutationObserver === "undefined") return;
-    var timer = 0;
-    domWatcher = new MutationObserver(function (records) {
-      for (var i = 0; i < records.length; i += 1) {
-        var target = records[i].target;
-        var el = target && (target.nodeType === 1 ? target : target.parentElement);
-        if (el && el.closest && el.closest(".dshc-overlay")) continue;
-        if (timer) clearTimeout(timer);
-        timer = setTimeout(function () { domIndex = { at: 0, nodes: [], chars: 0, partial: false }; }, 400);
-        return;
+  function scrollableAncestor(el) {
+    var cur = el;
+    while (cur && cur !== document.body) {
+      var style = null;
+      try { style = window.getComputedStyle(cur); } catch (err) { style = null; }
+      if (style && (style.overflowY === "auto" || style.overflowY === "scroll") && cur.scrollHeight > cur.clientHeight + 40) {
+        return cur;
       }
-    });
-    domWatcher.observe(document.body, { childList: true, subtree: true, characterData: true });
-  }
-
-  function ensureDomIndex(maxAgeMs) {
-    var age = Date.now() - domIndex.at;
-    if (!domIndex.at || age > (maxAgeMs || 8000)) return buildDomIndex();
-    return domIndex;
-  }
-
-  function searchDomIndex(index, query, limit) {
-    var q = String(query || "").trim().toLowerCase();
-    if (!q) return [];
-    // 单个字母/数字会命中一切，没意义；单个汉字有意义（「你」「我」）
-    if (q.length === 1 && /[a-z0-9]/.test(q)) return [];
-    var max = limit || 30;
-    var rows = [];
-    var seen = [];
-    var nodes = index.nodes;
-    for (var i = 0; i < nodes.length; i += 1) {
-      var item = nodes[i];
-      var at = item.lower.indexOf(q);
-      if (at < 0) continue;
-      // 一条消息常被拆成多个文本节点，按「消息块」去重，否则同一句话会占好几行
-      var block = null;
-      try { block = item.el.closest("[data-message-id],[data-role],[class*=message]"); } catch (err) { block = null; }
-      var key = block || item.el;
-      if (seen.indexOf(key) >= 0) continue;
-      seen.push(key);
-      var role = "原文";
-      try {
-        if (block) {
-          var who = (block.getAttribute("data-role") || block.className || "").toLowerCase();
-          if (who.indexOf("user") >= 0 || who.indexOf("human") >= 0) role = "你";
-          else if (who.indexOf("assistant") >= 0 || who.indexOf("bot") >= 0) role = "助手";
-        }
-      } catch (err) { /* ignore */ }
-      // 第几条消息：按消息块在兄弟节点里的位置算，够用且不用遍历整棵树
-      var ordinal = 0;
-      try {
-        if (block && block.parentElement) {
-          ordinal = Array.prototype.indexOf.call(block.parentElement.children, block) + 1;
-        }
-      } catch (err) { ordinal = 0; }
-      rows.push({
-        id: "dom-" + rows.length,
-        kind: "message",
-        label: makeSnippetClient(item.text, at, q.length),
-        detail: role + (ordinal ? " · 第 " + ordinal + " 条" : "") + " · 本会话",
-        node: item.el,
-        ord: ordinal,
-      });
-      if (rows.length >= max) break;
+      cur = cur.parentElement;
     }
-    return rows;
+    return document.scrollingElement || document.documentElement;
   }
-      // 滚到某个元素并高亮。回车定位和 Alt+↑↓ 翻命中都走这里。
-      function revealEl(el, toastFn, quiet) {
-        if (!el || !el.isConnected) {
-          if (toastFn) toastFn("那句话已经不在页面上了，再搜一次");
-          return false;
-        }
-        try { el.scrollIntoView({ block: "center" }); } catch (err) { /* ignore */ }
-        clearHighlight();
-        highlighted = { el: el, prev: el.style.backgroundColor, timer: 0 };
-        el.style.transition = "background-color .3s";
-        el.style.backgroundColor = "rgba(255,214,102,.38)";
-        highlighted.timer = setTimeout(clearHighlight, 2400);
-        if (!quiet && toastFn) toastFn("已定位到那句话");
-        return true;
-      }
+
+  // 先按「第 N/M 条」的比例跳过去，再上下扫一遍把它找出来。
+  async function huntNeedle(hit) {
+    var needle = hit && hit.needle;
+    var direct = findElByText(needle);
+    if (direct) return direct;
+
+    var anchorEl = document.querySelector("[data-message-id],[data-role],[class*=message]") || conversationRoot();
+    if (!anchorEl) return null;
+    var scroller = scrollableAncestor(anchorEl);
+    if (!scroller) return null;
+
+    var total = Math.max(hit.total || 1, 1);
+    var ratio = Math.min(Math.max((hit.ordinal || 1) / total, 0), 1);
+    var span = Math.max(scroller.scrollHeight - scroller.clientHeight, 0);
+    var guess = Math.round(ratio * span);
+    scroller.scrollTop = Math.max(0, guess - 120);
+    await sleep(220);
+
+    var found = findElByText(needle);
+    if (found) return found;
+
+    var step = Math.max(240, Math.floor(scroller.clientHeight * 0.7));
+    for (var i = 1; i <= 14; i += 1) {
+      scroller.scrollTop = Math.max(0, guess - 120 + i * step);
+      await sleep(110);
+      found = findElByText(needle);
+      if (found) return found;
+      scroller.scrollTop = Math.max(0, guess - 120 - i * step);
+      await sleep(110);
+      found = findElByText(needle);
+      if (found) return found;
+    }
+    return null;
+  }
+
+  async function jumpToHit(hit, toastFn, quiet) {
+    var el = await huntNeedle(hit);
+    if (el) {
+      revealEl(el, toastFn, quiet);
+      return true;
+    }
+    if (!quiet && toastFn) toastFn("已定位到第 " + (hit && hit.ordinal) + " 条附近，但没能在页面上找到原句");
+    return false;
+  }
   function sleep(ms) {
     return new Promise(function (resolve) { setTimeout(resolve, ms); });
   }
@@ -530,14 +517,26 @@
             setSearchMeta(null);
             return;
           }
-          var timer = setTimeout(function () {
+          var alive = true;
+          var timer = 0;
+          function run() {
             var t0 = Date.now();
-            var index = ensureDomIndex(8000);
-            var rows = searchDomIndex(index, parsed.q, 30);
-            setMessages(rows);
-            setSearchMeta({ total: rows.length, ms: Date.now() - t0, capped: rows.length >= 30 });
-          }, 80);
-          return function () { clearTimeout(timer); };
+            loadCurrentSession().then(function (cur) {
+              if (!alive) return;
+              return searchHistory(cur && cur.id, parsed.q).then(function (res) {
+                if (!alive) return;
+                setMessages(res.hits);
+                setSearchMeta({ total: res.total, indexed: res.indexed, done: res.done, ms: Date.now() - t0 });
+                // 索引还没跑完：继续吃，吃完再刷一次结果
+                if (!res.done) timer = setTimeout(run, 260);
+              });
+            });
+          }
+          timer = setTimeout(run, 100);
+          return function () {
+            alive = false;
+            clearTimeout(timer);
+          };
         }, [query]);
 
         var items = useMemo(function () {
@@ -604,15 +603,11 @@
 
         useEffect(function () {
           if (!open) return;
-          watchConversation();
           var focusTimer = setTimeout(function () {
             if (inputRef.current) inputRef.current.focus();
           }, 0);
-          // 打开就先建好索引，别等用户敲第一个字才开始扫
-          var warm = setTimeout(function () { ensureDomIndex(0); }, 16);
           return function () {
             clearTimeout(focusTimer);
-            clearTimeout(warm);
           };
         }, [open]);
 

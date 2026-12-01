@@ -15,6 +15,7 @@ import zlib from 'node:zlib';
 export const inject = ['connection'];
 
 const SESSIONS_ROUTE = '/api/dsh-command.sessions';
+const SEARCH_ROUTE = '/api/dsh-command.search';
 const EXPORT_ROUTE = '/api/dsh-command.export';
 const DIAG_ROUTE = '/api/dsh-command.diag';
 const ZSTD_MAGIC = [0x28, 0xb5, 0x2f, 0xfd];
@@ -232,6 +233,149 @@ function highlightMatches(text, query) {
   return out + text.slice(from);
 }
 
+// —— 当前会话的全文索引 ——
+// 只索引「一个」会话：界面上跳不到别的会话，索引别的只是白烧 CPU。
+// 长会话解压后能有 24MB，所以按帧推进，绝不一次性解完。
+const sessionIndex = new Map(); // file -> { size, mtimeMs, sessionId, messages, nextByte, done }
+const MSG_MAX_CHARS = 4000;
+
+function roleOfEvent(type) {
+  if (!type) return null;
+  if (/user|human|prompt/i.test(type)) return "user";
+  if (/assistant|model|answer|reply/i.test(type)) return "assistant";
+  return null;
+}
+
+function readFrom(file, from) {
+  const fd = fs.openSync(file, 'r');
+  try {
+    const size = fs.fstatSync(fd).size;
+    const len = Math.max(0, size - from);
+    const buf = Buffer.alloc(len);
+    if (len > 0) fs.readSync(fd, buf, 0, len, from);
+    return buf;
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+function pushMessages(entry, text, fallbackTime) {
+  for (const line of text.split('\n')) {
+    if (!line) continue;
+    let evt;
+    try { evt = JSON.parse(line); } catch { continue; }
+    const role = roleOfEvent(String(evt.type || evt.kind || ''));
+    if (!role) continue;
+    const payload = evt.data || evt.payload || evt;
+    const body = firstStringDeep(payload, 0);
+    if (!body) continue;
+    const trimmed = String(body).trim();
+    if (!trimmed) continue;
+    entry.messages.push({
+      role,
+      text: trimmed.length > MSG_MAX_CHARS ? trimmed.slice(0, MSG_MAX_CHARS) : trimmed,
+      lower: (trimmed.length > MSG_MAX_CHARS ? trimmed.slice(0, MSG_MAX_CHARS) : trimmed).toLowerCase(),
+      time: typeof evt.time === 'number' ? evt.time : fallbackTime,
+    });
+  }
+}
+
+/** 从游标往后吃掉 budget 个解压字符，剩下的下一轮继续。 */
+function advanceSession(item, budget) {
+  let entry = sessionIndex.get(item.file);
+  if (!entry || entry.size !== item.stat.size || entry.mtimeMs !== item.stat.mtimeMs) {
+    entry = { file: item.file, size: item.stat.size, mtimeMs: item.stat.mtimeMs, sessionId: item.sessionId, messages: [], nextByte: 0, done: false };
+    sessionIndex.set(item.file, entry);
+  }
+  if (entry.done) return entry;
+
+  let buf;
+  try { buf = readFrom(item.file, entry.nextByte); } catch { entry.done = true; return entry; }
+  const starts = frameStarts(buf);
+  if (!starts.length) {
+    if (buf.length === 0) entry.done = true;
+    return entry;
+  }
+
+  let consumed = 0;
+  let k = 0;
+  for (; k < starts.length; k += 1) {
+    const start = starts[k];
+    const end = k + 1 < starts.length ? starts[k + 1] : buf.length;
+    let text;
+    try { text = zlib.zstdDecompressSync(buf.subarray(start, end)).toString('utf8'); } catch { break; }
+    consumed += text.length;
+    pushMessages(entry, text, item.stat.mtimeMs);
+    entry.nextByte += end - start;
+    if (consumed >= budget) { k += 1; break; }
+  }
+  if (k >= starts.length && entry.nextByte >= item.stat.size) entry.done = true;
+  return entry;
+}
+
+function findSessionFile(sessionId) {
+  const safe = String(sessionId || '').replace(/[^A-Za-z0-9._-]/g, '');
+  if (!safe) return null;
+  for (const item of listSessionFiles()) {
+    if (item.sessionId === safe) return item;
+  }
+  return null;
+}
+
+/** 在指定会话里搜正文；不给 sessionId 时退回「最近写入的那个会话」。 */
+/** 所有会话文件（只 readdir + stat，不读内容）。 */
+function listSessionFiles() {
+  const root = sessionsRoot();
+  const out = [];
+  let projects = [];
+  try { projects = fs.readdirSync(root, { withFileTypes: true }).filter((e) => e.isDirectory()); } catch { return out; }
+  for (const project of projects) {
+    const dir = path.join(root, project.name);
+    let sessions = [];
+    try { sessions = fs.readdirSync(dir, { withFileTypes: true }).filter((e) => e.isDirectory()); } catch { continue; }
+    for (const session of sessions) {
+      const file = path.join(dir, session.name, 'session.v4.jsonl.zstd');
+      let stat;
+      try { stat = fs.statSync(file); } catch { continue; }
+      out.push({ file, sessionId: session.name, project: project.name, stat });
+    }
+  }
+  out.sort((a, b) => b.stat.mtimeMs - a.stat.mtimeMs);
+  return out;
+}
+
+function searchSession(sessionId, query, limit, budget) {
+  const q = String(query || '').trim().toLowerCase();
+  if (!q) return { hits: [], total: 0, indexed: 0, done: true };
+
+  const item = findSessionFile(sessionId) || listSessionFiles()[0];
+  if (!item) return { hits: [], total: 0, indexed: 0, done: true };
+
+  const entry = advanceSession(item, budget == null ? 4 * 1024 * 1024 : budget);
+  const max = Math.min(Math.max(Number(limit) || 30, 1), 100);
+  const total = entry.messages.length;
+  const hits = [];
+  for (let i = 0; i < entry.messages.length; i += 1) {
+    const m = entry.messages[i];
+    const at = m.lower.indexOf(q);
+    if (at < 0) continue;
+    const from = Math.max(0, at - 24);
+    const to = Math.min(m.text.length, at + q.length + 24);
+    hits.push({
+      sessionId: entry.sessionId,
+      ordinal: i + 1,
+      total,
+      role: m.role,
+      time: m.time,
+      snippet: (from > 0 ? '…' : '') + m.text.slice(from, to).replace(/\s+/g, ' ') + (to < m.text.length ? '…' : ''),
+      needle: m.text.slice(from, to).replace(/\s+/g, ' ').trim(),
+    });
+  }
+  // 越近的越相关，但都带着序号，跳转靠它
+  hits.sort((a, b) => b.ordinal - a.ordinal);
+  return { hits: hits.slice(0, max), total: hits.length, indexed: total, done: entry.done, sessionId: entry.sessionId };
+}
+
 function exportMarkdown(id, query) {
   const safeId = String(id || '').replace(/[^A-Za-z0-9._-]/g, '');
   if (!safeId) throw new Error('bad session id');
@@ -303,7 +447,7 @@ function diagLog(entry) {
  * 给离线自测用：apply() 之外把两个纯读函数暴露出来，
  * 这样不启动 DSH 也能验证「能不能从真实会话里读出标题」。
  */
-export const __test = { listSessions, exportMarkdown, titleFromEvents };
+export const __test = { listSessions, exportMarkdown, titleFromEvents, searchSession };
 
 export function apply(ctx) {  diagLog({ ev: 'host-apply', pid: process.pid });
   try {
@@ -321,6 +465,26 @@ export function apply(ctx) {  diagLog({ ev: 'host-apply', pid: process.pid });
         try {
           const sessions = listSessions();
           return jsonResponse({ sessions, scannedAt: Date.now(), count: sessions.length });
+        } catch (err) {
+          return jsonResponse({ error: String((err && err.message) || err) }, 500);
+        }
+      },
+    });
+
+    connection.fetch.register({
+      path: SEARCH_ROUTE,
+      methods: ['GET'],
+      requestBody: 'buffered',
+      fetch: async (request) => {
+        try {
+          const url = new URL(request.url, 'http://localhost');
+          const started = Date.now();
+          const result = searchSession(
+            url.searchParams.get('session') || '',
+            url.searchParams.get('q') || '',
+            url.searchParams.get('limit') || 30,
+          );
+          return jsonResponse({ ...result, ms: Date.now() - started });
         } catch (err) {
           return jsonResponse({ error: String((err && err.message) || err) }, 500);
         }

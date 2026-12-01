@@ -141,10 +141,10 @@ check('index.js 注册三条路由', () => {
   const miss = need.filter((r) => !host.includes(r));
   return miss.length === 0 ? true : '缺 ' + miss.join(', ');
 });
-check('宿主不再做全文索引（不为跳不过去的搜索扫 40MB）', () => {
-  const dead = ['messageIndex', 'warmIndex', 'advanceFile', '/api/dsh-command.search'];
-  const still = dead.filter((k) => host.includes(k));
-  return still.length === 0 ? true : '还留着 ' + still.join(', ');
+check('宿主只索引当前这一个会话（不做跨会话扫描）', () => {
+  const dead = ['/api/dsh-command.search', 'function searchSession', 'function advanceSession'];
+  const still = dead.filter((k) => !host.includes(k));
+  return still.length === 0 ? true : '缺 ' + still.join(', ');
 });
 
 check('导出带关键词高亮', () => {
@@ -175,12 +175,15 @@ check('makeSnippet 折叠换行成单行', () => {
   const snip = makeSnippet('第一行\n\n第二行 命中', 9, 2, 20);
   return snip.includes('\n') ? '没折叠换行' : true;
 });
-check('client.js 只搜当前会话（纯 DOM，不请求服务端）', () => {
-  const need = ['function buildDomIndex', 'function searchDomIndex', 'createTreeWalker', 'scrollIntoView'];
+check('client.js 用宿主检索整个会话历史', () => {
+  const need = ['function searchHistory', 'api/dsh-command.search', 'session=" + encodeURIComponent(sessionId)'];
   const miss = need.filter((k) => !client.includes(k));
-  if (miss.length) return '缺 ' + miss.join(', ');
-  if (!/kind:\s*["']message["']/.test(client)) return '结果条目没有标记为 message 类别';
-  return true;
+  return miss.length === 0 ? true : '缺 ' + miss.join(', ');
+});
+check('client.js 跳转靠比例滚动 + 逐屏定位', () => {
+  const need = ['function huntNeedle', 'scrollableAncestor', 'function findElByText', 'function jumpToHit'];
+  const miss = need.filter((k) => !client.includes(k));
+  return miss.length === 0 ? true : '缺 ' + miss.join(', ');
 });
 check('client.js 不再列会话条目（会话搜索交给平台 Ctrl+K）', () => {
   const dead = ['kind: "session"', "kind: 'session'", 'fetchSessions', 'setSessions', '__dshCommandSessions'];
@@ -202,20 +205,10 @@ check('client.js 允许单字中文搜索', () => {
   return client.includes('q.length === 1 && /[a-z0-9]/.test(q)') ? true : "没放行单字中文";
 });
 
-check('client.js 按消息块去重（同一句话不占多行）', () => {
-  return client.includes('var key = block || item.el') ? true : "还在按文本节点去重";
-});
-check('client.js open 的 effect 没有死代码（预建索引真的会跑）', () => {
-  const i = client.indexOf('watchConversation();');
-  const j = client.indexOf('clearTimeout(focusTimer);');
-  return i > 0 && j > i ? true : '预建索引/监听还在 return 之后';
+check('宿主侧命中按消息去重（一条消息一条结果）', () => {
+  return host.includes('hits.push({') && host.includes('ordinal: i + 1') ? true : '命中没有按消息编号';
 });
 
-check('client.js 索引会被对话更新作废', () => {
-  const need = ['function watchConversation', 'MutationObserver'];
-  const miss = need.filter((k) => !client.includes(k));
-  return miss.length === 0 ? true : '缺 ' + miss.join(', ');
-});
 check('client.js 高亮互斥（不留满地黄块）', () => {
   return client.includes('function clearHighlight') ? true : '没有 clearHighlight';
 });
@@ -233,8 +226,8 @@ check('client.js 支持 > / # 前缀过滤', () => {
   const miss = need.filter((k) => !client.includes(k));
   return miss.length === 0 ? true : '缺 ' + miss.join(', ');
 });
-check('client.js 命中带「第 N 条」坐标', () => {
-  return client.includes('" · 第 " + ordinal + " 条"') ? true : "没有消息序号";
+check('client.js 命中带「第 N / M 条」坐标', () => {
+  return client.includes('" · 第 " + hit.ordinal + " / " + hit.total') ? true : '没有消息坐标';
 });
 check('client.js 当前会话优先按侧栏高亮识别', () => {
   const need = ['function detectActiveSession', 'aria-current'];
@@ -249,14 +242,12 @@ check('client.js 索引范围收缩到对话面板（不扫侧栏）', () => {
   return client.includes('document.createTreeWalker(document.body') ? '还在扫整个 body' : true;
 });
 
-check('client.js 搜索走缓存索引（不每次按键重建）', () => {
-  const need = ['function ensureDomIndex', 'index.nodes', 'lower.indexOf(q)'];
-  const miss = need.filter((k) => !client.includes(k));
-  return miss.length === 0 ? true : '缺 ' + miss.join(', ');
+check('client.js 索引没跑完会自动续查', () => {
+  return client.includes('if (!res.done) timer = setTimeout(run, 260)') ? true : '没有续查逻辑';
 });
 
-check('client.js 不再跨会话搜索消息', () => {
-  const bad = ['dsh-command.search', 'jumpToMessage', 'findSessionSearchInput'];
+check('client.js 不把会话 ID 之外的会话卷进来', () => {
+  const bad = ['jumpToMessage', 'findSessionSearchInput'];
   const still = bad.filter((k) => client.includes(k));
   return still.length === 0 ? true : '还留着 ' + still.join(', ');
 });

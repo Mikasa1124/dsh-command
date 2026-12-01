@@ -1,20 +1,6 @@
-import { __test } from './index.js';
-let calls = 0, worst = 0, total = 0;
-const t0 = Date.now();
-let r;
-do {
-  const t = Date.now();
-  r = __test.searchMessages('插件', 5);
-  const dt = Date.now() - t;
-  worst = Math.max(worst, dt);
-  total += dt;
-  calls += 1;
-  if (calls > 40) break;
-} while (r.pending > 0);
-console.log('索引跑完用 ' + calls + ' 次查询 / 总 ' + (Date.now() - t0) + 'ms');
-console.log('  单次最慢 ' + worst + 'ms  平均 ' + Math.round(total / calls) + 'ms');
-console.log('  索引消息 ' + r.messages + ' 条，pending ' + r.pending);
-const t = Date.now();
-const hit = __test.searchMessages('RT-MES', 3);
-console.log('索引完成后查询 ' + (Date.now() - t) + 'ms，命中 ' + hit.total);
-for (const h of hit.hits) console.log('  [' + h.role + '] ' + h.snippet.slice(0, 80));
+import { __test } from "./index.js";
+const list = __test.listSessions();
+const id = list[0].id;
+let r, calls = 0;
+do { r = __test.searchSession(id, "插件", 5); calls += 1; } while (!r.done && calls < 40);
+console.log("整个会话可搜：消息 " + r.indexed + " 条，命中 " + r.total + " 处，第一处 第 " + r.hits[0].ordinal + "/" + r.hits[0].total + " 条");
