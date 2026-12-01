@@ -213,7 +213,26 @@ function listSessions() {
 }
 
 /** 会话 → Markdown。只保留对话正文，工具调用一律略过。 */
-function exportMarkdown(id) {
+/** 在 Markdown 正文里把关键词加粗（大小写无关，每段最多 40 处，避免长文本炸开）。 */
+function highlightMatches(text, query) {
+  const q = String(query || "").trim();
+  if (!q) return text;
+  const lower = text.toLowerCase();
+  const needle = q.toLowerCase();
+  let out = "";
+  let from = 0;
+  let hits = 0;
+  while (hits < 40) {
+    const at = lower.indexOf(needle, from);
+    if (at < 0) break;
+    out += text.slice(from, at) + "**" + text.slice(at, at + q.length) + "**";
+    from = at + q.length;
+    hits += 1;
+  }
+  return out + text.slice(from);
+}
+
+function exportMarkdown(id, query) {
   const safeId = String(id || '').replace(/[^A-Za-z0-9._-]/g, '');
   if (!safeId) throw new Error('bad session id');
   const root = sessionsRoot();
@@ -231,7 +250,10 @@ function exportMarkdown(id) {
 
   const buf = fs.readFileSync(file);
   const { text } = decodeAll(buf);
-  const lines = ['# 会话导出', '', `- 会话 ID：\`${safeId}\``, `- 工作区：\`${project}\``, ''];
+  const lines = ['# 会话导出', '', `- 会话 ID：\`${safeId}\``, `- 工作区：\`${decodeProject(project)}\``];
+  const keyword = String(query || '').trim();
+  if (keyword) lines.push(`- 关键词：\`${keyword}\`（正文里的命中已加粗）`);
+  lines.push('');
   let turns = 0;
   for (const line of text.split('\n')) {
     if (!line) continue;
@@ -246,10 +268,10 @@ function exportMarkdown(id) {
     const body = firstStringDeep(payload, 0);
     if (!body) continue;
     if (/user|human|prompt/i.test(type)) {
-      lines.push('## 你', '', body.trim(), '');
+      lines.push('## 你', '', highlightMatches(body.trim(), query), '');
       turns += 1;
     } else if (/assistant/i.test(type)) {
-      lines.push('## 助手', '', body.trim(), '');
+      lines.push('## 助手', '', highlightMatches(body.trim(), query), '');
       turns += 1;
     }
     if (turns > EXPORT_MAX_FRAMES) break;
@@ -312,7 +334,8 @@ export function apply(ctx) {  diagLog({ ev: 'host-apply', pid: process.pid });
       fetch: async (request) => {
         try {
           const url = new URL(request.url, 'http://localhost');
-          const { markdown, id } = exportMarkdown(url.searchParams.get('id'));
+          const q = url.searchParams.get('q') || '';
+          const { markdown, id } = exportMarkdown(url.searchParams.get('id'), q);
           return new Response(markdown, {
             headers: {
               'content-type': 'text/markdown; charset=utf-8',

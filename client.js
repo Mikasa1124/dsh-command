@@ -293,26 +293,56 @@
 
   // 只取「当前会话」= 最近写入的那个会话文件，用来复制工作区路径 / 导出本会话。
   // 不产出会话条目：会话搜索平台自己的 Ctrl+K 就能做，重复做没意义，而且命中跳不过去。
-  function loadCurrentSession() {
-    if (window.__dshCommandCurrent) return Promise.resolve(window.__dshCommandCurrent);
-    return fetch(SESSIONS_API, { headers: { accept: "application/json" } })
-      .then(function (res) { return res.json(); })
-      .then(function (data) {
-        var list = (data && data.sessions) || [];
-        window.__dshCommandCurrent = list[0] || null;
-        return window.__dshCommandCurrent;
-      })
-      .catch(function (err) {
-        record("current-session: " + ((err && err.message) || err));
-        return null;
-      });
+  // 当前会话 = 侧栏里高亮的那条（按标题回查），认不出来才退回「最近写入的会话文件」。
+  // 只按 mtime 猜的话，打开旧会话不发消息时会指错。
+  function detectActiveSession(list) {
+    var selectors = '[aria-current="page"],[aria-current="true"],[data-active="true"],[data-selected="true"]';
+    var nodes;
+    try { nodes = document.querySelectorAll(selectors); } catch (err) { return null; }
+    for (var i = 0; i < nodes.length; i += 1) {
+      var el = nodes[i];
+      if (el.closest && el.closest(".dshc-overlay")) continue;
+      var text = String(el.textContent || "").replace(/\s+/g, " ").trim();
+      if (text.length < 2) continue;
+      for (var j = 0; j < list.length; j += 1) {
+        var title = String(list[j].title || "").replace(/\s+/g, " ").trim();
+        if (title.length < 2) continue;
+        var probe = title.slice(0, 12);
+        if (text.indexOf(probe) >= 0) return list[j];
+      }
+    }
+    return null;
   }
 
-  function exportCurrentSession(pushToast) {
+  var sessionCache = { at: 0, list: [] };
+
+  function loadCurrentSession() {
+    var fresh = Date.now() - sessionCache.at < 3000 && sessionCache.list.length;
+    var pending = fresh
+      ? Promise.resolve(sessionCache.list)
+      : fetch(SESSIONS_API, { headers: { accept: "application/json" } })
+          .then(function (res) { return res.json(); })
+          .then(function (data) {
+            var list = (data && data.sessions) || [];
+            sessionCache = { at: Date.now(), list: list };
+            return list;
+          })
+          .catch(function (err) {
+            record("current-session: " + ((err && err.message) || err));
+            return [];
+          });
+    return pending.then(function (list) {
+      var picked = detectActiveSession(list) || list[0] || null;
+      window.__dshCommandCurrent = picked;
+      return picked;
+    });
+  }
+
+  function exportCurrentSession(pushToast, q) {
     return loadCurrentSession().then(function (cur) {
       if (!cur) { pushToast("没找到当前会话"); return; }
       var a = document.createElement("a");
-      a.href = EXPORT_API + "?id=" + encodeURIComponent(cur.id);
+      a.href = EXPORT_API + "?id=" + encodeURIComponent(cur.id) + (q ? "&q=" + encodeURIComponent(q) : "");
       a.download = String(cur.id).slice(0, 20) + ".md";
       document.body.appendChild(a);
       a.click();
@@ -333,6 +363,14 @@
     if (highlighted.timer) clearTimeout(highlighted.timer);
     try { highlighted.el.style.backgroundColor = highlighted.prev; } catch (err) { /* ignore */ }
     highlighted = null;
+  }
+
+  // 前缀语法：">" 只找动作/命令，"#" 只找本会话原文，不打前缀则两边都搜
+  function parseQuery(raw) {
+    var trimmed = String(raw || "").replace(/^\s+/, "");
+    if (trimmed.charAt(0) === ">") return { mode: "actions", q: trimmed.slice(1).trim() };
+    if (trimmed.charAt(0) === "#") return { mode: "messages", q: trimmed.slice(1).trim() };
+    return { mode: "all", q: trimmed.trim() };
   }
 
   function skipNode(el) {
@@ -431,17 +469,40 @@
           else if (who.indexOf("assistant") >= 0 || who.indexOf("bot") >= 0) role = "助手";
         }
       } catch (err) { /* ignore */ }
+      // 第几条消息：按消息块在兄弟节点里的位置算，够用且不用遍历整棵树
+      var ordinal = 0;
+      try {
+        if (block && block.parentElement) {
+          ordinal = Array.prototype.indexOf.call(block.parentElement.children, block) + 1;
+        }
+      } catch (err) { ordinal = 0; }
       rows.push({
         id: "dom-" + rows.length,
         kind: "message",
         label: makeSnippetClient(item.text, at, q.length),
-        detail: role + " · 本会话",
+        detail: role + (ordinal ? " · 第 " + ordinal + " 条" : "") + " · 本会话",
         node: item.el,
+        ord: ordinal,
       });
       if (rows.length >= max) break;
     }
     return rows;
   }
+      // 滚到某个元素并高亮。回车定位和 Alt+↑↓ 翻命中都走这里。
+      function revealEl(el, toastFn, quiet) {
+        if (!el || !el.isConnected) {
+          if (toastFn) toastFn("那句话已经不在页面上了，再搜一次");
+          return false;
+        }
+        try { el.scrollIntoView({ block: "center" }); } catch (err) { /* ignore */ }
+        clearHighlight();
+        highlighted = { el: el, prev: el.style.backgroundColor, timer: 0 };
+        el.style.transition = "background-color .3s";
+        el.style.backgroundColor = "rgba(255,214,102,.38)";
+        highlighted.timer = setTimeout(clearHighlight, 2400);
+        if (!quiet && toastFn) toastFn("已定位到那句话");
+        return true;
+      }
   function sleep(ms) {
     return new Promise(function (resolve) { setTimeout(resolve, ms); });
   }
@@ -529,8 +590,8 @@
 
         // 当前会话内查找：索引只在真正输入时建一次，之后每次按键都走缓存 + 80ms 防抖
         useEffect(function () {
-          var q = String(query || '').trim();
-          if (!q) {
+          var parsed = parseQuery(query);
+          if (!parsed.q || parsed.mode === "actions") {
             setMessages([]);
             setSearchMeta(null);
             return;
@@ -538,7 +599,7 @@
           var timer = setTimeout(function () {
             var t0 = Date.now();
             var index = ensureDomIndex(8000);
-            var rows = searchDomIndex(index, q, 30);
+            var rows = searchDomIndex(index, parsed.q, 30);
             setMessages(rows);
             setSearchMeta({ total: rows.length, ms: Date.now() - t0, capped: rows.length >= 30 });
           }, 80);
@@ -546,11 +607,15 @@
         }, [query]);
 
         var items = useMemo(function () {
-          var hasQuery = !!String(query || "").trim();
-          var base = rankItems(actions.concat(COMMANDS), query, 40);
-          if (!hasQuery) base = sortByUsage(base);
-          if (!String(query || '').trim()) return base;
-          // 搜正文时，命中消息排最前（服务端已按时间倒序）
+          var parsed = parseQuery(query);
+          var base = [];
+          if (parsed.mode !== "messages") {
+            base = rankItems(actions.concat(COMMANDS), parsed.q, 40);
+            if (!parsed.q) base = sortByUsage(base);
+          }
+          if (parsed.mode === "actions") return base;
+          if (!parsed.q) return base;
+          // 搜正文时，命中消息排最前
           return messages.concat(base);
         }, [actions, messages, query]);
 
@@ -605,16 +670,16 @@
 
         useEffect(function () {
           if (!open) return;
-          var t = setTimeout(function () {
+          watchConversation();
+          var focusTimer = setTimeout(function () {
             if (inputRef.current) inputRef.current.focus();
           }, 0);
-          return function () { clearTimeout(t); };
           // 打开就先建好索引，别等用户敲第一个字才开始扫
-          if (open) {
-            watchConversation();
-            var warm = setTimeout(function () { ensureDomIndex(0); }, 16);
-            return function () { clearTimeout(warm); };
-          }
+          var warm = setTimeout(function () { ensureDomIndex(0); }, 16);
+          return function () {
+            clearTimeout(focusTimer);
+            clearTimeout(warm);
+          };
         }, [open]);
 
         var runItem = useCallback(function (item, opts) {
@@ -622,21 +687,8 @@
           if (!item) return;
           opts = opts || {};
           if (item.kind === 'message') {
-            var el = item.node;
             close();
-            if (!el || !el.isConnected) {
-              pushToast('那句话已经不在页面上了，再搜一次');
-              return;
-            }
-            try {
-              el.scrollIntoView({ block: 'center' });
-            } catch (err) { /* ignore */ }
-            clearHighlight();
-            highlighted = { el: el, prev: el.style.backgroundColor, timer: 0 };
-            el.style.transition = "background-color .3s";
-            el.style.backgroundColor = "rgba(255,214,102,.38)";
-            highlighted.timer = setTimeout(clearHighlight, 2400);
-            pushToast('已定位到那句话');
+            revealEl(item.node, pushToast);
             return;
           }
           if (item.kind === 'command') {
@@ -660,6 +712,17 @@
         }, [close, items.length, open, pushToast, query, refresh]);
 
         function onInputKeyDown(e) {
+          if (e.altKey && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+            e.preventDefault();
+            var step = e.key === 'ArrowDown' ? 1 : -1;
+            var nextIndex = active + step;
+            if (nextIndex < 0) nextIndex = items.length - 1;
+            if (nextIndex >= items.length) nextIndex = 0;
+            setActive(nextIndex);
+            var target = items[nextIndex];
+            if (target && target.kind === 'message') revealEl(target.node, pushToast, true);
+            return;
+          }
           if (e.key === 'ArrowDown') {
             e.preventDefault();
             setActive(function (i) { return items.length ? (i + 1) % items.length : 0; });
@@ -674,7 +737,7 @@
             e.preventDefault();
             if (e.ctrlKey || e.metaKey) {
               close();
-              exportCurrentSession(pushToast);
+              exportCurrentSession(pushToast, parseQuery(query).q);
               return;
             }
             runItem(items[active]);
@@ -711,7 +774,7 @@
               ref: inputRef,
               className: 'dshc-input',
               value: query,
-              placeholder: '搜本会话原文 / 跑命令⋯  ↑↓ 选择，Enter 执行，Ctrl+Enter 导出本会话',
+              placeholder: '搜本会话原文 / 跑命令⋯  「>」只搜命令  「#」只搜原文  Alt+↑↓ 翻命中',
               spellCheck: false,
               autoComplete: 'off',
               onChange: function (e) { setQuery(e.target.value); },

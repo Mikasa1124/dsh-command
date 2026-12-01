@@ -147,6 +147,12 @@ check('宿主不再做全文索引（不为跳不过去的搜索扫 40MB）', ()
   return still.length === 0 ? true : '还留着 ' + still.join(', ');
 });
 
+check('导出带关键词高亮', () => {
+  const need = ['function highlightMatches', 'highlightMatches(body.trim(), query)', "searchParams.get('q')"];
+  const miss = need.filter((k) => !host.includes(k));
+  return miss.length === 0 ? true : '缺 ' + miss.join(', ');
+});
+
 check('index.js 只 import node: 内置模块', () => {
   const mods = [...host.matchAll(/from '(node:[a-z/]+)'/g)].map((m) => m[1]);
   return mods.every((m) => m.startsWith('node:')) ? true : JSON.stringify(mods);
@@ -182,7 +188,7 @@ check('client.js 不再列会话条目（会话搜索交给平台 Ctrl+K）', ()
   return still.length === 0 ? true : '还留着 ' + still.join(', ');
 });
 check('client.js 用当前会话做复制路径 / 导出', () => {
-  const need = ['function loadCurrentSession', 'function exportCurrentSession', 'exportCurrentSession(pushToast)'];
+  const need = ['function loadCurrentSession', 'function exportCurrentSession(pushToast, q)', 'exportCurrentSession(pushToast, parseQuery(query).q)'];
   const miss = need.filter((k) => !client.includes(k));
   return miss.length === 0 ? true : '缺 ' + miss.join(', ');
 });
@@ -199,6 +205,12 @@ check('client.js 允许单字中文搜索', () => {
 check('client.js 按消息块去重（同一句话不占多行）', () => {
   return client.includes('var key = block || item.el') ? true : "还在按文本节点去重";
 });
+check('client.js open 的 effect 没有死代码（预建索引真的会跑）', () => {
+  const i = client.indexOf('watchConversation();');
+  const j = client.indexOf('clearTimeout(focusTimer);');
+  return i > 0 && j > i ? true : '预建索引/监听还在 return 之后';
+});
+
 check('client.js 索引会被对话更新作废', () => {
   const need = ['function watchConversation', 'MutationObserver'];
   const miss = need.filter((k) => !client.includes(k));
@@ -208,7 +220,26 @@ check('client.js 高亮互斥（不留满地黄块）', () => {
   return client.includes('function clearHighlight') ? true : '没有 clearHighlight';
 });
 check('client.js 空查询按使用频率排序', () => {
-  return client.includes('if (!hasQuery) base = sortByUsage(base)') ? true : '没有 frecency 排序';
+  return client.includes('base = sortByUsage(base)') ? true : '没有 frecency 排序';
+});
+
+check('client.js 命中之间用 Alt+↑↓ 平移且不关面板', () => {
+  const need = ['e.altKey && (e.key', 'revealEl(target.node, pushToast, true)'];
+  const miss = need.filter((k) => !client.includes(k));
+  return miss.length === 0 ? true : '缺 ' + miss.join(', ');
+});
+check('client.js 支持 > / # 前缀过滤', () => {
+  const need = ['function parseQuery', 'mode: "actions"', 'mode: "messages"', 'parsed.mode !== "messages"'];
+  const miss = need.filter((k) => !client.includes(k));
+  return miss.length === 0 ? true : '缺 ' + miss.join(', ');
+});
+check('client.js 命中带「第 N 条」坐标', () => {
+  return client.includes('" · 第 " + ordinal + " 条"') ? true : "没有消息序号";
+});
+check('client.js 当前会话优先按侧栏高亮识别', () => {
+  const need = ['function detectActiveSession', 'aria-current'];
+  const miss = need.filter((k) => !client.includes(k));
+  return miss.length === 0 ? true : '缺 ' + miss.join(', ');
 });
 
 check('client.js 搜索走缓存索引（不每次按键重建）', () => {
