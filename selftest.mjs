@@ -132,8 +132,29 @@ check('client.js 不含内联图片（保持轻量）', () => (client.includes('
 check('client.js 里没有残留的 ESM 导出', () => (/(^|\n)\s*export\s/.test(client) ? '有 export' : true));
 
 const host = fs.readFileSync(path.join(here, 'index.js'), 'utf8');
-check('index.js 注册三条路由', () => {
-  const need = ['/api/dsh-command.sessions', '/api/dsh-command.export', '/api/dsh-command.diag'];
+check('index.js 是单文件（不 import 相对路径）', () => {
+  const bad = [...host.matchAll(/from '(\.[^']*)'/g)].map((m) => m[1]);
+  return bad.length === 0 ? true : '引用了 ' + bad.join(', ') + '（profile 不会带过去）';
+});
+check('宿主内的 makeSnippet 与 core.js 输出一致', () => {
+  const m = host.match(/function makeSnippet\(text, at, length, pad\) \{[\s\S]*?\n\}/);
+  if (!m) return '宿主里找不到 makeSnippet';
+  const hostFn = new Function(m[0] + '; return makeSnippet;')();
+  const cases = [
+    ['aaa命中bbb', 3, 2, 4],
+    ['命中开头', 0, 2, 10],
+    ['x'.repeat(80) + '尾', 80, 1, 5],
+    ['多行\n\n文本 命中 后面还有字', 8, 2, 6],
+  ];
+  for (const [t, at, len, pad] of cases) {
+    const a = hostFn(t, at, len, pad);
+    const b = makeSnippet(t, at, len, pad);
+    if (a !== b) return '不一致：宿主=' + JSON.stringify(a) + ' core=' + JSON.stringify(b);
+  }
+  return true;
+});
+check('index.js 注册四条路由', () => {
+  const need = ['/api/dsh-command.sessions', '/api/dsh-command.search', '/api/dsh-command.export', '/api/dsh-command.diag'];
   const miss = need.filter((r) => !host.includes(r));
   return miss.length === 0 ? true : '缺 ' + miss.join(', ');
 });

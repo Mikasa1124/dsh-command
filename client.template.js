@@ -340,6 +340,10 @@
       }
 
       function Palette() {
+        if (!boot.rendered) {
+          boot.rendered = true;
+          beacon('rendered', { hotkey: 'Mod+Shift+P' });
+        }
         var [open, setOpen] = useState(false);
         var [query, setQuery] = useState('');
         var [active, setActive] = useState(0);
@@ -574,6 +578,29 @@
           toast ? h('div', { className: 'dshc-toast' }, toast) : null);
       }
 
+      // 错误边界：面板渲染一炸，界面上什么都没有、控制台也未必有人看，
+      // 所以这里兜住异常并写一条 diag，至少能查到「炸了」这件事。
+      var Boundary = (function () {
+        function Boundary(props) {
+          React.Component.call(this, props);
+          this.state = { dead: false };
+        }
+        Boundary.prototype = Object.create(React.Component.prototype);
+        Boundary.prototype.constructor = Boundary;
+        Boundary.prototype.componentDidCatch = function (err) {
+          beacon('render-error', { err: String((err && err.message) || err).slice(0, 300) });
+          this.setState({ dead: true });
+        };
+        Boundary.prototype.render = function () {
+          return this.state.dead ? null : this.props.children;
+        };
+        return Boundary;
+      })();
+
+      function Guarded() {
+        return h(Boundary, null, h(Palette));
+      }
+
       var registeredCtx = null;
 
       /**
@@ -586,7 +613,7 @@
         function register() {
           if (done || registeredCtx === ctx) return;
           try {
-            ctx.slots.register({ name: 'shell.overlay', id: 'dsh-command', order: 40 }, Palette);
+            ctx.slots.register({ name: 'shell.overlay', id: 'dsh-command', order: 40 }, Guarded);
             registeredCtx = ctx;
             done = true;
             boot.mounted = true;

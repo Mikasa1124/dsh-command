@@ -10,7 +10,22 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
-import { makeSnippet } from './core.js';
+
+/**
+ * 注意：宿主这半边必须是单文件。
+ * profile 只装 index.js / client.js / package.json / patch，不带 core.js，
+ * 所以这里不能 import './core.js'——那样宿主整个加载失败、热键彻底没反应。
+ * 下面这份和 core.js 里的实现必须逐字等价，selftest 会比对两者输出。
+ */
+function makeSnippet(text, at, length, pad) {
+  const src = String(text == null ? '' : text).replace(/\s+/g, ' ');
+  const room = pad == null ? 34 : pad;
+  const start = Math.max(0, at - room);
+  const end = Math.min(src.length, at + length + room);
+  const head = start > 0 ? '…' : '';
+  const tail = end < src.length ? '…' : '';
+  return head + src.slice(start, end) + tail;
+}
 
 export const name = 'dsh-command';
 export const inject = ['connection'];

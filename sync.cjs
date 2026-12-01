@@ -31,6 +31,13 @@ function health(file, p) {
   if (file === 'client.js') {
     try { new Function(buf.toString('utf8')); } catch (err) { return '语法错误: ' + err.message; }
   }
+  if (file === 'index.js') {
+    const text = buf.toString('utf8');
+    // profile 只带这五个文件，index.js 一旦 import 相对路径就会整个加载失败
+    const rel = [...text.matchAll(/from '(\.[^']*)'/g)].map((m) => m[1]);
+    if (rel.length) return '引用了相对模块 ' + rel.join(', ') + '（profile 不会带过去）';
+    try { new Function(text.replace(/^\s*(import|export)\b.*$/gm, '')); } catch { /* 宿主的 ESM 语法这里不深究 */ }
+  }
   return null;
 }
 
