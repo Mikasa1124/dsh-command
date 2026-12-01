@@ -514,37 +514,61 @@
     return String(text || "").replace(/\s+/g, " ").trim().toLowerCase();
   }
 
-  /** 文本节点 → 一条消息元素：往上爬到「内容不再暴涨」的那层。 */
+  // 已知的行类名（来自诊断日志的 samples）：一条消息 = 一个 flowItem / userRow。
+  var ROW_SELECTOR = "[class*=flowItem],[class*=userRow],[class*=assistantRow],[class*=message]";
+
+  function hasSize(el) {
+    if (!el || !el.getBoundingClientRect) return false;
+    var rect = el.getBoundingClientRect();
+    return rect.width > 8 && rect.height > 8;
+  }
+
+  /** 从命中文本往上找「一条消息」：优先行类名，其次「有尺寸且内容不爆炸」的祖先。 */
   function rowOf(textNode) {
     var el = textNode && textNode.parentElement;
     if (!el) return null;
-    var best = el;
-    for (var up = 0; up < 6 && el && el.parentElement; up += 1) {
-      var parent = el.parentElement;
-      var len = String(parent.textContent || "").length;
-      // 一旦祖先把大量别的消息也包进来，就停在上一个元素
-      if (len > 1600) break;
-      best = parent;
-      el = parent;
+
+    // 优先：最近的、有尺寸的行类名元素
+    var named = el.closest ? el.closest(ROW_SELECTOR) : null;
+    if (named && hasSize(named)) return named;
+
+    // 其次：往上爬，但只接受有尺寸、且没有把大量别的消息包进来的祖先
+    var cur = el;
+    var best = null;
+    for (var up = 0; up < 8 && cur && cur !== document.body; up += 1) {
+      if (hasSize(cur)) {
+        var len = String(cur.textContent || "").length;
+        if (len <= 2400) best = cur;
+        if (len > 2400) break;
+      }
+      cur = cur.parentElement;
     }
     return best;
   }
 
-  /** 在滚动区里找含任一词块的最深文本节点。 */
+  /** 找含任一词块、且落在可见容器里的文本节点。 */
   function findTextNode(chunks) {
     if (!chunks.length) return null;
     var root = conversationScroller() || document.querySelector("[data-conversation-content]") || document.body;
     var walker;
     try { walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, null); } catch (err) { return null; }
     var node = null;
+    var skipped = 0;
     while ((node = walker.nextNode())) {
       var text = String(node.nodeValue || "");
       if (text.length < 2) continue;
       var lower = text.toLowerCase();
+      var hit = false;
       for (var c = 0; c < chunks.length; c += 1) {
-        if (lower.indexOf(chunks[c]) >= 0) return node;
+        if (lower.indexOf(chunks[c]) >= 0) { hit = true; break; }
       }
+      if (!hit) continue;
+      // 零尺寸（折叠的思考区、隐藏节点）直接跳过，别又把浮层画到空气里
+      if (!hasSize(node.parentElement)) { skipped += 1; continue; }
+      if (!rowOf(node)) { skipped += 1; continue; }
+      return node;
     }
+    if (skipped) record("findTextNode: 跳过 " + skipped + " 个零尺寸命中");
     return null;
   }
 
@@ -561,17 +585,16 @@
     return false;
   }
 
-  /** 像「一条消息」的元素（类名兜底匹配，仅用于诊断与计数）。 */
+  /** 页面上的行元素（用诊断得到的类名），只用于诊断与计数。 */
   function rowElements() {
     var box = conversationScroller();
     var out = [];
     if (!box) return out;
     var nodes = [];
-    try { nodes = Array.prototype.slice.call(box.querySelectorAll("*")); } catch (err) { return out; }
+    try { nodes = Array.prototype.slice.call(box.querySelectorAll(ROW_SELECTOR)); } catch (err) { return out; }
     for (var i = 0; i < nodes.length; i += 1) {
       var el = nodes[i];
-      if (!/row|turn|message|item/i.test(String(el.className || ""))) continue;
-      if (String(el.textContent || "").trim().length < 8) continue;
+      if (!hasSize(el)) continue;
       out.push(el);
     }
     return out;
@@ -778,6 +801,7 @@
     var label = el.getAttribute && el.getAttribute("data-dshc-label") ? el.getAttribute("data-dshc-label") : "";
     var painted = markElement(el, label);
     beacon("reveal", {
+      ok: !!painted,
       top: Math.round(rect.top),
       height: Math.round(rect.height),
       mark: !!painted,
