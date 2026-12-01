@@ -165,8 +165,7 @@
       { id: 'act-permission', kind: 'action', label: '权限设置', detail: '插入 /permission', aliases: ['qksz', 'permission'], run: function () { return injectText('/permission'); } },
       { id: 'act-focus', kind: 'action', label: '聚焦输入框', detail: '把光标放回对话框', aliases: ['jjsrk', 'focus'], run: focusComposer },
       { id: 'act-copy-url', kind: 'action', label: '复制页面地址', detail: '当前 DSH 页面 URL', aliases: ['fzymdz', 'url'], run: function () { return copyText(String(location.href)); } },
-      { id: 'act-copy-path', kind: 'action', label: '复制工作区路径', detail: '当前会话的工作目录', aliases: ['fzgzqlj', 'cwd'], run: copyWorkspacePath },
-      { id: 'act-refresh', kind: 'action', label: '刷新会话列表', detail: '重新扫描 ~/.dsh/sessions', aliases: ['sxhh', 'refresh'], run: 'refresh' },
+      { id: 'act-copy-path', kind: 'action', label: '复制工作区路径', detail: '复制当前会话的工作目录', aliases: ['fzgzqlj', 'cwd'], run: copyWorkspacePath },
       { id: 'act-diag', kind: 'action', label: '写一条诊断', detail: '把当前状态写进 dsh-command-diag.log', aliases: ['xzd', 'diag'], run: 'diag' },
     ];
   }
@@ -233,11 +232,11 @@
   }
 
   function copyWorkspacePath() {
-    var sessions = window.__dshCommandSessions || [];
-    var first = sessions[0];
-    var guess = first && first.project ? first.project : '';
-    if (guess) return copyText(guess);
-    return { ok: false, note: '没有可复制的工作区路径' };
+    var cur = window.__dshCommandCurrent;
+    if (cur && cur.project) return copyText(cur.project);
+    return loadCurrentSession().then(function (item) {
+      return item && item.project ? copyText(item.project) : { ok: false, note: '没找到当前会话的工作区' };
+    });
   }
 
   function debugKeys() {
@@ -257,28 +256,34 @@
     return new Date(Number(ms)).toISOString().slice(0, 10);
   }
 
-  function fetchSessions() {
-    return fetch(SESSIONS_API, { headers: { accept: 'application/json' } })
+  // 只取「当前会话」= 最近写入的那个会话文件，用来复制工作区路径 / 导出本会话。
+  // 不产出会话条目：会话搜索平台自己的 Ctrl+K 就能做，重复做没意义，而且命中跳不过去。
+  function loadCurrentSession() {
+    if (window.__dshCommandCurrent) return Promise.resolve(window.__dshCommandCurrent);
+    return fetch(SESSIONS_API, { headers: { accept: "application/json" } })
       .then(function (res) { return res.json(); })
       .then(function (data) {
         var list = (data && data.sessions) || [];
-        window.__dshCommandSessions = list;
-        return list.map(function (s) {
-          return {
-            id: 'ses-' + s.id,
-            kind: 'session',
-            label: s.title || s.id,
-            detail: (s.project || '') + ' · ' + relativeTime(s.updatedAt),
-            aliases: [s.id.slice(0, 8)],
-            keywords: [s.project],
-            session: s,
-          };
-        });
+        window.__dshCommandCurrent = list[0] || null;
+        return window.__dshCommandCurrent;
       })
       .catch(function (err) {
-        record('sessions: ' + ((err && err.message) || err));
-        return [];
+        record("current-session: " + ((err && err.message) || err));
+        return null;
       });
+  }
+
+  function exportCurrentSession(pushToast) {
+    return loadCurrentSession().then(function (cur) {
+      if (!cur) { pushToast("没找到当前会话"); return; }
+      var a = document.createElement("a");
+      a.href = EXPORT_API + "?id=" + encodeURIComponent(cur.id);
+      a.download = String(cur.id).slice(0, 20) + ".md";
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      pushToast("正在导出本会话");
+    });
   }
 
   // ===== 当前会话内查找（纯 DOM，不碰宿主） =====
@@ -411,7 +416,6 @@
         var [open, setOpen] = useState(false);
         var [query, setQuery] = useState('');
         var [active, setActive] = useState(0);
-        var [sessions, setSessions] = useState([]);
         var [loading, setLoading] = useState(false);
         var [toast, pushToast] = useToast();
         var inputRef = useRef(null);
@@ -435,20 +439,17 @@
         }, [query]);
 
         var items = useMemo(function () {
-          var base = rankItems(actions.concat(COMMANDS, sessions), query, 40);
+          var base = rankItems(actions.concat(COMMANDS), query, 40);
           if (String(query || '').trim().length < 2) return base;
           // 搜正文时，命中消息排最前（服务端已按时间倒序）
           return messages.concat(base);
-        }, [actions, sessions, messages, query]);
+        }, [actions, messages, query]);
 
         useEffect(function () { setActive(0); }, [query, open]);
 
         var refresh = useCallback(function () {
           setLoading(true);
-          fetchSessions().then(function (rows) {
-            setSessions(rows);
-            setLoading(false);
-          });
+          loadCurrentSession();
         }, []);
 
         var close = useCallback(function () {
@@ -505,24 +506,6 @@
         var runItem = useCallback(function (item, opts) {
           if (!item) return;
           opts = opts || {};
-          if (item.kind === 'session') {
-            var s = item.session || {};
-            if (opts.exportIt) {
-              var url = EXPORT_API + '?id=' + encodeURIComponent(s.id || '');
-              var a = document.createElement('a');
-              a.href = url;
-              a.download = (s.id || 'session') + '.md';
-              document.body.appendChild(a);
-              a.click();
-              a.remove();
-              pushToast('正在导出 Markdown');
-            } else {
-              var res = copyText(s.id || '');
-              pushToast(res.note);
-            }
-            close();
-            return;
-          }
           if (item.kind === 'message') {
             var el = item.node;
             close();
@@ -552,7 +535,6 @@
             close();
             return;
           }
-          if (item.run === 'refresh') { refresh(); pushToast('已刷新会话列表'); return; }
           if (item.run === 'diag') {
             beacon('manual-diag', { query: query, items: items.length, open: open });
             pushToast('已写诊断');
@@ -574,7 +556,12 @@
           }
           if (e.key === 'Enter') {
             e.preventDefault();
-            runItem(items[active], { exportIt: e.ctrlKey || e.metaKey });
+            if (e.ctrlKey || e.metaKey) {
+              close();
+              exportCurrentSession(pushToast);
+              return;
+            }
+            runItem(items[active]);
             return;
           }
           if (e.key === 'Tab') {
@@ -608,7 +595,7 @@
               ref: inputRef,
               className: 'dshc-input',
               value: query,
-              placeholder: '搜本会话原文 / 会话 / 命令⋯  ↑↓ 选择，Enter 执行，Ctrl+Enter 导出会话',
+              placeholder: '搜本会话原文 / 跑命令⋯  ↑↓ 选择，Enter 执行，Ctrl+Enter 导出本会话',
               spellCheck: false,
               autoComplete: 'off',
               onChange: function (e) { setQuery(e.target.value); },
@@ -623,7 +610,7 @@
                     className: 'dshc-row',
                     'data-active': index === active ? '1' : '0',
                     onMouseEnter: function () { setActive(index); },
-                    onMouseDown: function (e) { e.preventDefault(); runItem(item, { exportIt: e.ctrlKey || e.metaKey }); },
+                    onMouseDown: function (e) { e.preventDefault(); runItem(item); },
                   },
                   h('span', { className: 'dshc-tag' }, KIND_LABEL[item.kind] || '条目'),
                   h('span', { className: 'dshc-label' }, item.label || item.id),
@@ -633,11 +620,11 @@
               h('span', null, 'Ctrl+Shift+P 开合'),
               h('span', null, '↑↓ 选择'),
               h('span', null, 'Enter 执行'),
-              h('span', null, 'Ctrl+Enter 导出会话'),
+              h('span', null, 'Ctrl+Enter 导出本会话'),
               searchMeta && searchMeta.total
                 ? h('span', null, '本会话命中 ' + searchMeta.total)
                 : null,
-              h('span', null, sessions.length + ' 个会话')))),
+              h('span', null, '仅当前会话')))),
           toast ? h('div', { className: 'dshc-toast' }, toast) : null);
       }
 

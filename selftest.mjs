@@ -176,6 +176,17 @@ check('client.js 只搜当前会话（纯 DOM，不请求服务端）', () => {
   if (!/kind:\s*["']message["']/.test(client)) return '结果条目没有标记为 message 类别';
   return true;
 });
+check('client.js 不再列会话条目（会话搜索交给平台 Ctrl+K）', () => {
+  const dead = ['kind: "session"', "kind: 'session'", 'fetchSessions', 'setSessions', '__dshCommandSessions'];
+  const still = dead.filter((k) => client.includes(k));
+  return still.length === 0 ? true : '还留着 ' + still.join(', ');
+});
+check('client.js 用当前会话做复制路径 / 导出', () => {
+  const need = ['function loadCurrentSession', 'function exportCurrentSession', 'exportCurrentSession(pushToast)'];
+  const miss = need.filter((k) => !client.includes(k));
+  return miss.length === 0 ? true : '缺 ' + miss.join(', ');
+});
+
 check('client.js 不再跨会话搜索消息', () => {
   const bad = ['dsh-command.search', 'jumpToMessage', 'findSessionSearchInput'];
   const still = bad.filter((k) => client.includes(k));
