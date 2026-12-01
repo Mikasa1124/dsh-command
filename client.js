@@ -747,6 +747,11 @@
   function canScroll(el) {
     if (!el) return false;
     if (el.scrollHeight <= el.clientHeight + 8) return false;
+    // 无障碍隐藏元素（visuallyHidden / sr-only）也能通过赋值测试，但滚它没有任何视觉效果，必须排除
+    if (/visuallyHidden|visually-hidden|sr-only|screenReader/i.test(String(el.className || ""))) return false;
+    if (el.clientHeight < 80) return false;
+    var box = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
+    if (!box || box.width < 80 || box.height < 80) return false;
     var prev = el.scrollTop;
     try { el.scrollTop = prev + 40; } catch (err) { return false; }
     var moved = el.scrollTop !== prev;
@@ -806,44 +811,50 @@
 
   /** 把元素滚到视口中间；返回实际用的手段，便于验证。 */
   async function scrollElementIntoView(el) {
-    var port = findScrollport();
-    var viewportCenter = (window.innerHeight || 900) / 2;
+    var viewport = window.innerHeight || 900;
+    var inView = function () {
+      var r = el.getBoundingClientRect();
+      return r.top > 8 && r.bottom < viewport - 8;
+    };
 
-    // 手段 1：直接写 scrollTop（多推几次，防止被粘底逻辑抢回去）
+    if (inView()) return { method: "already-visible", top: Math.round(el.getBoundingClientRect().top) };
+
+    // 手段 1：scrollIntoView —— 实测有效（skip 掉外层不可滚的壳，浏览器自己找滚动祖先）
+    try { el.scrollIntoView({ block: "center" }); } catch (err) { /* ignore */ }
+    await sleep(120);
+    if (inView()) return { method: "scrollIntoView", top: Math.round(el.getBoundingClientRect().top) };
+
+    // 手段 2：写 scrollTop（先确认真的是滚动层）
+    var port = findScrollport();
     if (port) {
       for (var attempt = 0; attempt < 4; attempt += 1) {
         var rect = el.getBoundingClientRect();
-        if (rect.top > 8 && rect.bottom < (window.innerHeight || 900) - 8) {
-          return { method: attempt === 0 ? "already-visible" : "scrollTop", top: Math.round(rect.top) };
+        if (rect.top > 8 && rect.bottom < viewport - 8) {
+          return { method: "scrollTop", top: Math.round(rect.top) };
         }
-        var delta = rect.top - viewportCenter;
-        port.scrollTop = Math.max(0, port.scrollTop + delta);
+        port.scrollTop = Math.max(0, port.scrollTop + (rect.top - viewport / 2));
         await sleep(90);
       }
-      var after = el.getBoundingClientRect();
-      if (after.top > 8 && after.bottom < (window.innerHeight || 900) - 8) {
-        return { method: "scrollTop", top: Math.round(after.top) };
-      }
+      if (inView()) return { method: "scrollTop", top: Math.round(el.getBoundingClientRect().top) };
     }
 
-    // 手段 2：合成 wheel（应用自己的滚动逻辑）
+    // 手段 3：合成 wheel（应用里有 wheel → scrollport.scrollBy）
     var wheelTarget = port || conversationScroller();
     if (wheelTarget) {
       for (var w = 0; w < 6; w += 1) {
         var r2 = el.getBoundingClientRect();
-        if (r2.top > 8 && r2.bottom < (window.innerHeight || 900) - 8) {
+        if (r2.top > 8 && r2.bottom < viewport - 8) {
           return { method: "wheel", top: Math.round(r2.top) };
         }
-        wheelScroll(wheelTarget, r2.top - viewportCenter);
+        wheelScroll(wheelTarget, r2.top - viewport / 2);
         await sleep(140);
       }
     }
 
-    // 手段 3：scrollIntoView 兜底
+    // 手段 4：再 scrollIntoView 一次（分页刚插内容时布局可能还在动）
     try { el.scrollIntoView({ block: "center" }); } catch (err) { /* ignore */ }
-    await sleep(120);
-    var r3 = el.getBoundingClientRect();
-    return { method: "scrollIntoView", top: Math.round(r3.top) };
+    await sleep(200);
+    return { method: inView() ? "scrollIntoView-retry" : "failed", top: Math.round(el.getBoundingClientRect().top) };
   }
 
   // 滚到某个元素，并在它上面画一个独立浮层标记。

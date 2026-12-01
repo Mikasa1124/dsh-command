@@ -35,17 +35,78 @@ Ctrl+Shift+P  ──────────────────────
 - 长会话解压出来能有 24 MB，所以按 zstd 帧推进、每次吃 1 MB，索引没跑完时结果会标「索引中」并自动续查
 - 实测这个会话 **1888 条消息 / 822 ms 建完**，之后每次查询都在 10 ms 量级
 
-### 跳转：按比例滚动 + 逐屏找原句
+### 跳转：整行比对 + scrollIntoView
 
-命中带编号：`助手 · 第 1864 / 1888 条`。回车后：
+命中带编号：`助手 · 第 1864 / 2020 条`。回车后：
 
-1. 拿「第 N / M 条」的比例算出目标滚动位置，先滚过去
-2. 在对话区里找那句话（只搜对话面板，绝不碰侧栏）
-3. 没找到就上下各扫 14 屏（每屏 110 ms 等渲染），边滚边找
-4. 找到就居中并闪黄；实在找不到，会告诉你「已定位到第 N 条附近」，不会假装成功
+1. **压扁比对**：宿主给的是原始 Markdown（`| \`插件\` | 命中 |`），页面是渲染后的纯文本。
+   两边都过一遍 `squash()`——去掉所有空白、标点、反引号、表格竖线——再比对，这是唯一可靠的比较形式。
+2. **整行命中**：先枚举页面上的行元素（`[class*=flowItem]`、`[class*=userRow]`，去掉互相嵌套的重复项），
+   再逐行看有没有哪一条包含这段 120 字符的针孔。命中缩小到 24 字符为止，不会退化成「随便撞一条」。
+3. **翻页找旧消息**：列表是「加载更早」式分页，旧消息根本不在 DOM 里。
+   命中不了就反复点「加载更早」（最多 60 轮，连续两轮没变化就停），每轮都重新比对整行。
+4. **滚动**：`scrollIntoView({block:'center'})`，之后测 `getBoundingClientRect()` 确认真的进了视口；
+   没进就写 `scrollTop`，再没进就发合成 `WheelEvent`，最后重试一次 `scrollIntoView`。
+5. **标记**：在 `document.body` 上画一个固定定位的黄框 +「第 N 条」标签，2.6 秒淡出。
+   不碰目标元素自身的样式——React 重渲染会把内联样式抹掉。
+
+#### 两个踩过的坑（写在这里免得以后又踩）
+
+- **`[data-conversation-scroll]` 的 `scrollTop` 写不动。** 它报告 `scrollHeight`/`clientHeight`，像滚动容器，
+  其实是外层壳；真滚的是里面的元素。所以滚动手段按「先 `scrollIntoView`、后写 `scrollTop`」排。
+- **`scrollHeight > clientHeight` 不代表能滚。** 无障碍隐藏元素（`visuallyHidden`、`sr-only`）也能通过
+  「赋值 + 读回」测试，但滚它没有任何视觉效果。所以判断滚动容器还要求 `clientHeight ≥ 80`、矩形有尺寸。
+
+每次跳转都会往 `~/.dsh/dsh-command-diag.log` 写一行 `reveal`，带 `method` / `top` / `inView`，
+能直接看出是哪一步生效、有没有真的进视口。
 
 **命中之间来回跳：** `Alt+↓` / `Alt+↑` 直接在命中间平移，**面板不关**。看到对的再回车。
 
 **空查询按使用频率排：** 常用的动作会浮上来（次数 + 24 小时内用过加权，存在 `localStorage.dshcUsage`）。
 
+## 装法
 
+把整个目录放进 profile 的 `node_modules`，并让 `cordis.patch.yml` 插进插件图：
+
+```
+~/.dsh/profiles/desktop/node_modules/dsh-command/
+  client.js            # 面板本体（浏览器侧，构建产物）
+  index.js             # 宿主侧：读会话文件、建索引、跑搜索
+  package.json          # 声明 dsh.client + dsh.bundle.patch
+  cordis.patch.yml      # - insert: [{ id: dsh-command, name: dsh-command }]
+```
+
+改完文件**必须整机重启**，只刷页面不行：插件包按 `?rev=` 走版本化 URL，rev 对不上的包会被直接拒掉，报 `web boot: 1 entry did not activate`。
+
+## 动作一览
+
+| 输入 | 做什么 |
+|---|---|
+| `压缩上下文` | 插入 `/compact` |
+| `清空上下文` | 插入 `/clear` |
+| `切换模型` | 插入 `/model` |
+| `权限设置` | 插入 `/permissions` |
+| `聚焦输入框` | 光标跳到输入框 |
+| `复制页面地址` | 复制当前 Web GUI 地址 |
+| `复制工作区路径` | 复制工作目录 |
+| `重载客户端` | 重载 Web 前端（客户端改动生效） |
+| `写一条诊断` | 往 diag 日志写一行，确认插件活着 |
+| `诊断跳转` | 打印对话区逐层结构（`chain`）与行元素数 |
+| `诊断滚动` | 列出候选滚动容器 + 「赋值能否读回」，判断谁真的能滚 |
+| `/plan` `/goal` `/export` `/file` | 斜杠命令直通 |
+
+## 开发自检
+
+```
+node build.cjs      # core.js 内联进模板，产出 client.js，带语法检查
+node selftest.mjs   # 54 项断言：匹配器、宿主解码、符号完整性（防 ReferenceError）
+node sync.cjs       # 同步到 profile，打印 sha1；检测到应用在跑会警告「必须重启」
+node probe-load.cjs client.js   # 离线假浏览器里跑一遍注册 + factory + apply
+node rollback.cjs   # 出问题回滚到已知可启动的提交
+```
+
+`selftest.mjs` 里那条「没有调用未定义的函数」是保命的：区间替换代码时漏掉函数定义，会在这里直接报红，不会装到你机器上再炸 `import failed`。
+
+## 许可
+
+MIT
