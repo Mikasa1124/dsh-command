@@ -465,23 +465,55 @@
       });
   }
 
-  // 在对话区里找含这句话的元素（只搜对话面板，不碰侧栏）
-  function findElByText(needle) {
-    var target = String(needle || "").replace(/^…|…$/g, "").trim();
-    if (target.length < 4) return null;
-    var probe = target.slice(0, Math.min(24, target.length)).toLowerCase();
+  // —— 跳转定位 ——
+  // 页面上的文本是渲染后的纯文本，宿主给的是原始 Markdown（`**`、```、表格竖线都在），
+  // 两者不能逐字比较。所以先用「第 N / M 条」按消息块直接定位，块数对不上才退化为词块匹配。
+
+  function normalizeText(text) {
+    return String(text || "").replace(/\s+/g, " ").trim().toLowerCase();
+  }
+
+  /** 按 DOM 顺序拿到消息块（去掉互相嵌套的重复项）。 */
+  function messageBlocks() {
     var root = conversationRoot() || document.body;
-    var walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, null);
-    var node;
-    while ((node = walker.nextNode())) {
-      var text = node.nodeValue || "";
-      if (text.length < 4) continue;
-      if (text.toLowerCase().indexOf(probe) < 0) continue;
-      var el = node.parentElement;
-      if (skipNode(el)) continue;
-      return el;
+    var found = [];
+    try {
+      found = Array.prototype.slice.call(root.querySelectorAll("[data-message-id],[data-role],[class*=message]"));
+    } catch (err) { found = []; }
+    if (!found.length) {
+      // 平台换了标记就退回「滚动容器里文本量够大的直接子元素」
+      var scroller = scrollableAncestor(root);
+      var kids = scroller && scroller.children ? Array.prototype.slice.call(scroller.children) : [];
+      found = kids.filter(function (el) { return String(el.textContent || "").trim().length > 8; });
     }
-    return null;
+    var blocks = [];
+    for (var i = 0; i < found.length; i += 1) {
+      var el = found[i];
+      if (skipNode(el)) continue;
+      if (String(el.textContent || "").trim().length < 2) continue;
+      var redundant = false;
+      for (var j = 0; j < blocks.length; j += 1) {
+        if (blocks[j].contains(el)) { redundant = true; break; }
+      }
+      if (redundant) continue;
+      blocks = blocks.filter(function (item) { return !el.contains(item); });
+      blocks.push(el);
+    }
+    return blocks;
+  }
+
+  /** 把 needle 切成可比较的词块：Markdown 符号没了，剩下的文字还在。 */
+  function needleChunks(needle) {
+    var plain = String(needle || "").replace(/^…|…$/g, "");
+    var parts = plain.split(/[^0-9A-Za-z\u4e00-\u9fa5_\-\/\\.]+/);
+    var chunks = [];
+    for (var i = 0; i < parts.length; i += 1) {
+      var part = parts[i].trim();
+      if (part.length < 2) continue;
+      chunks.push(part.toLowerCase());
+    }
+    chunks.sort(function (x, y) { return y.length - x.length; });
+    return chunks.slice(0, 3);
   }
 
   function scrollableAncestor(el) {
@@ -497,39 +529,64 @@
     return document.scrollingElement || document.documentElement;
   }
 
-  // 先按「第 N/M 条」的比例跳过去，再上下扫一遍把它找出来。
-  async function huntNeedle(hit) {
-    var needle = hit && hit.needle;
-    var direct = findElByText(needle);
-    if (direct) return direct;
+  /** 在眼前这批块里定位：序号直取优先，其次是词块。 */
+  function locateInBlocks(blocks, hit) {
+    if (!blocks.length) return null;
+    var total = Number(hit.total) || 0;
+    var ordinal = Number(hit.ordinal) || 0;
+    if (ordinal > 0 && total > 0 && blocks.length === total && blocks[ordinal - 1]) {
+      return blocks[ordinal - 1];
+    }
+    var chunks = needleChunks(hit.needle);
+    for (var c = 0; c < chunks.length; c += 1) {
+      var chunk = chunks[c];
+      for (var i = 0; i < blocks.length; i += 1) {
+        if (normalizeText(blocks[i].textContent).indexOf(chunk) >= 0) return blocks[i];
+      }
+    }
+    return null;
+  }
 
-    var anchorEl = document.querySelector("[data-message-id],[data-role],[class*=message]") || conversationRoot();
-    if (!anchorEl) return null;
-    var scroller = scrollableAncestor(anchorEl);
-    if (!scroller) return null;
+  async function jumpToHit(hit, toastFn, quiet) {
+    var blocks = messageBlocks();
+    var target = locateInBlocks(blocks, hit);
+    if (target) {
+      revealEl(target, toastFn, quiet);
+      return true;
+    }
 
-    var total = Math.max(hit.total || 1, 1);
-    var ratio = Math.min(Math.max((hit.ordinal || 1) / total, 0), 1);
+    // 滚动扫描：按「第 N / M 条」的比例先滚过去，再一屏一屏找
+    var anchorEl = blocks[0] || conversationRoot();
+    var scroller = anchorEl ? scrollableAncestor(anchorEl) : null;
+    if (!scroller) {
+      if (!quiet && toastFn) toastFn("没能定位：找不到可滚动的对话区");
+      return false;
+    }
+    var total = Math.max(Number(hit.total) || 1, 1);
+    var ratio = Math.min(Math.max((Number(hit.ordinal) || 1) / total, 0), 1);
     var span = Math.max(scroller.scrollHeight - scroller.clientHeight, 0);
     var guess = Math.round(ratio * span);
     scroller.scrollTop = Math.max(0, guess - 120);
-    await sleep(220);
+    await sleep(260);
 
-    var found = findElByText(needle);
-    if (found) return found;
+    target = locateInBlocks(messageBlocks(), hit);
+    if (target) { revealEl(target, toastFn, quiet); return true; }
 
     var step = Math.max(240, Math.floor(scroller.clientHeight * 0.7));
-    for (var i = 1; i <= 14; i += 1) {
+    for (var i = 1; i <= 16; i += 1) {
       scroller.scrollTop = Math.max(0, guess - 120 + i * step);
-      await sleep(110);
-      found = findElByText(needle);
-      if (found) return found;
+      await sleep(150);
+      target = locateInBlocks(messageBlocks(), hit);
+      if (target) { revealEl(target, toastFn, quiet); return true; }
+
       scroller.scrollTop = Math.max(0, guess - 120 - i * step);
-      await sleep(110);
-      found = findElByText(needle);
-      if (found) return found;
+      await sleep(150);
+      target = locateInBlocks(messageBlocks(), hit);
+      if (target) { revealEl(target, toastFn, quiet); return true; }
     }
-    return null;
+
+    if (!quiet && toastFn) toastFn("已滚到第 " + (hit.ordinal || "?") + " 条附近，但页面上没渲染出那一条");
+    return false;
   }
 
   // 滚到某个元素并高亮。块级元素自带背景，所以背景 + 描边一起上才看得见。
@@ -556,15 +613,6 @@
     return true;
   }
 
-  async function jumpToHit(hit, toastFn, quiet) {
-    var el = await huntNeedle(hit);
-    if (el) {
-      revealEl(el, toastFn, quiet);
-      return true;
-    }
-    if (!quiet && toastFn) toastFn("已定位到第 " + (hit && hit.ordinal) + " 条附近，但没能在页面上找到原句");
-    return false;
-  }
   function sleep(ms) {
     return new Promise(function (resolve) { setTimeout(resolve, ms); });
   }

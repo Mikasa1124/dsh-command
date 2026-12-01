@@ -239,7 +239,7 @@ check('client.js 当前会话优先按侧栏高亮识别', () => {
 });
 
 check('client.js 索引范围收缩到对话面板（不扫侧栏）', () => {
-  const need = ['function conversationRoot', 'createTreeWalker(root', 'SIDEBAR_SELECTOR'];
+  const need = ['function conversationRoot', 'SIDEBAR_SELECTOR', 'skipNode'];
   const miss = need.filter((k) => !client.includes(k));
   if (miss.length) return '缺 ' + miss.join(', ');
   return client.includes('document.createTreeWalker(document.body') ? '还在扫整个 body' : true;
