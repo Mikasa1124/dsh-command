@@ -223,8 +223,8 @@ check('client.js 用宿主检索整个会话历史', () => {
   const miss = need.filter((k) => !client.includes(k));
   return miss.length === 0 ? true : '缺 ' + miss.join(', ');
 });
-check('client.js 跳转用词块做文本定位（不依赖容器层级）', () => {
-  const need = ['function findTextNode', 'function needleChunks', 'function rowOf', 'via: "sweep-down"', 'via: "paged-text"'];
+check('client.js 跳转按整行压扁比对（针孔唯一）', () => {
+  const need = ['function squash', 'function topRows', 'function matchRowByKey', 'via: "row-match"', 'via: "row-paged"'];
   const miss = need.filter((k) => !client.includes(k));
   return miss.length === 0 ? true : '缺 ' + miss.join(', ');
 });

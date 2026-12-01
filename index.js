@@ -359,8 +359,9 @@ function searchSession(sessionId, query, limit, budget) {
     const m = entry.messages[i];
     const at = m.lower.indexOf(q);
     if (at < 0) continue;
-    const from = Math.max(0, at - 24);
-    const to = Math.min(m.text.length, at + q.length + 24);
+    const NEEDLE_SPAN = 60; // 前后各 60 字符：短针孔会在别处重复命中
+    const from = Math.max(0, at - NEEDLE_SPAN);
+    const to = Math.min(m.text.length, at + q.length + NEEDLE_SPAN);
     hits.push({
       sessionId: entry.sessionId,
       ordinal: i + 1,

@@ -404,6 +404,45 @@
   // 已知的行类名（来自诊断日志的 samples）：一条消息 = 一个 flowItem / userRow。
   var ROW_SELECTOR = "[class*=flowItem],[class*=userRow],[class*=assistantRow],[class*=message]";
 
+  /** 压扁：去掉所有标点、空白、Markdown 符号。原始 Markdown 与渲染文本压扁后几乎一致。 */
+  function squash(text) {
+    return String(text || "").replace(/[^0-9A-Za-z\u4e00-\u9fa5]+/g, "");
+  }
+
+  /** 顶层行元素：去掉互相嵌套的重复项，按 DOM 顺序（旧 → 新）。 */
+  function topRows() {
+    var box = conversationScroller();
+    var out = [];
+    if (!box) return out;
+    var nodes = [];
+    try { nodes = Array.prototype.slice.call(box.querySelectorAll(ROW_SELECTOR)); } catch (err) { return out; }
+    for (var i = 0; i < nodes.length; i += 1) {
+      var el = nodes[i];
+      if (!hasSize(el)) continue;
+      var nested = false;
+      for (var j = 0; j < out.length; j += 1) {
+        if (out[j].contains(el)) { nested = true; break; }
+      }
+      if (nested) continue;
+      out = out.filter(function (item) { return !el.contains(item); });
+      out.push(el);
+    }
+    return out;
+  }
+
+  /** 整行比对：key 是压扁后的长前缀，只有整条消息都包含它才算命中。 */
+  function matchRowByKey(key) {
+    if (!key || key.length < 8) return null;
+    var rows = topRows();
+    for (var len = key.length; len >= Math.min(24, key.length); len -= 8) {
+      var probe = key.slice(0, len);
+      for (var i = 0; i < rows.length; i += 1) {
+        if (squash(rows[i].textContent).indexOf(probe) >= 0) return rows[i];
+      }
+    }
+    return null;
+  }
+
   function hasSize(el) {
     if (!el || !el.getBoundingClientRect) return false;
     var rect = el.getBoundingClientRect();
@@ -540,92 +579,65 @@
   }
 
   async function jumpToHit(hit, toastFn, quiet) {
-    var chunks = needleChunks(hit.needle);
+    var key = squash(hit.needle).slice(0, 120);
     var scroller = conversationScroller();
 
-    // 1) 也许已经渲染好了：先直接找
-    var node = findTextNode(chunks);
-    if (node) {
-      var row = rowOf(node);
-      if (row) {
-        try { row.setAttribute("data-dshc-label", "第 " + hit.ordinal + " 条"); } catch (err) { /* ignore */ }
-        revealEl(row, toastFn, quiet);
-        beacon("jump-hit", { via: "text-present", ordinal: hit.ordinal, total: hit.total });
-        return true;
-      }
+    // 1) 整行比对：先看已渲染的行里有没有这条消息（不依赖滚动位置）
+    var row = matchRowByKey(key);
+    if (row) {
+      try { row.setAttribute("data-dshc-label", "第 " + hit.ordinal + " 条"); } catch (err) { /* ignore */ }
+      await revealEl(row, toastFn, quiet);
+      beacon("jump-hit", { via: "row-match", ordinal: hit.ordinal, total: hit.total, rows: topRows().length });
+      return true;
     }
 
     if (!scroller) {
-      beacon("jump-miss", { reason: "no-scroller", ordinal: hit.ordinal, total: hit.total });
+      beacon("jump-miss", { reason: "no-scroller", key: key.slice(0, 40) });
       if (!quiet && toastFn) toastFn("没找到可滚动的对话区");
       return false;
     }
 
-    // 2) 按比例滚过去再找
-    var total = Math.max(Number(hit.total) || 1, 1);
-    var ratio = Math.min(Math.max((Number(hit.ordinal) || 1) / total, 0), 1);
-    var span = Math.max(scroller.scrollHeight - scroller.clientHeight, 0);
-    var guess = Math.round(ratio * span);
-    scroller.scrollTop = Math.max(0, guess - 120);
-    await sleep(300);
-
-    node = findTextNode(chunks);
-    if (node) {
-      revealEl(rowOf(node), toastFn, quiet);
-      beacon("jump-hit", { via: "ratio-text", ordinal: hit.ordinal, total: hit.total, scrollTop: Math.round(scroller.scrollTop) });
-      return true;
-    }
-
-    // 3) 上下扫屏幕
-    var step = Math.max(220, Math.floor(scroller.clientHeight * 0.8));
-    for (var i = 1; i <= 16; i += 1) {
-      scroller.scrollTop = Math.max(0, guess - 120 + i * step);
-      await sleep(160);
-      node = findTextNode(chunks);
-      if (node) {
-        revealEl(rowOf(node), toastFn, quiet);
-        beacon("jump-hit", { via: "sweep-down", ordinal: hit.ordinal, steps: i });
-        return true;
-      }
-      scroller.scrollTop = Math.max(0, guess - 120 - i * step);
-      await sleep(160);
-      node = findTextNode(chunks);
-      if (node) {
-        revealEl(rowOf(node), toastFn, quiet);
-        beacon("jump-hit", { via: "sweep-up", ordinal: hit.ordinal, steps: i });
-        return true;
-      }
-    }
-
-    // 4) 还没渲染出来：翻「加载更早」再试
-    var before = renderedRows();
-    for (var round = 0; round < 40; round += 1) {
+    // 2) 往旧的方向翻页，每翻一次都整行比对（分页列表只渲染最近一段）
+    var stall = 0;
+    for (var round = 0; round < 60 && stall < 2; round += 1) {
       var heightBefore = scroller.scrollHeight;
       scroller.scrollTop = 0;
       await sleep(280);
       var clicked = clickLoadEarlier();
-      if (clicked) await sleep(400);
-      node = findTextNode(chunks);
-      if (node) {
-        revealEl(rowOf(node), toastFn, quiet);
-        beacon("jump-hit", { via: "paged-text", ordinal: hit.ordinal, rounds: round + 1 });
+      if (clicked) await sleep(420);
+
+      row = matchRowByKey(key);
+      if (row) {
+        try { row.setAttribute("data-dshc-label", "第 " + hit.ordinal + " 条"); } catch (err) { /* ignore */ }
+        await revealEl(row, toastFn, quiet);
+        beacon("jump-hit", { via: "row-paged", ordinal: hit.ordinal, rounds: round + 1, rows: topRows().length });
         return true;
       }
-      if (scroller.scrollHeight === heightBefore && !clicked) break;
+      if (scroller.scrollHeight === heightBefore && !clicked) stall += 1; else stall = 0;
+    }
+
+    // 3) 退路：词块 + 扫屏
+    var chunks = needleChunks(hit.needle);
+    var node = findTextNode(chunks);
+    if (node) {
+      var fallback = rowOf(node);
+      if (fallback) {
+        await revealEl(fallback, toastFn, quiet);
+        beacon("jump-hit", { via: "chunk-fallback", ordinal: hit.ordinal });
+        return true;
+      }
     }
 
     beacon("jump-miss", {
-      reason: "not-found",
+      reason: "key-not-found",
       ordinal: hit.ordinal,
       total: hit.total,
-      rows: renderedRows(),
-      rowsBefore: before,
-      scrollHeight: scroller.scrollHeight,
-      clientHeight: scroller.clientHeight,
+      rows: topRows().length,
+      key: key.slice(0, 60),
       chunks: chunks,
-      needle: String(hit.needle || "").slice(0, 80),
+      scrollHeight: scroller.scrollHeight,
     });
-    if (!quiet && toastFn) toastFn("翻到第 " + (hit.ordinal || "?") + " 条附近，但页面上没找到那句原文");
+    if (!quiet && toastFn) toastFn("翻遍了也没找到这条消息（页面上 " + topRows().length + " 行）");
     return false;
   }
 
