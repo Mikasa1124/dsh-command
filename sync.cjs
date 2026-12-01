@@ -64,3 +64,26 @@ for (const f of files) {
 }
 console.log(bad === 0 ? '\n同步完成，两份一致。' : `\n有 ${bad} 个文件有问题！`);
 process.exit(bad === 0 ? 0 : 1);
+
+// 版本化 URL 是不可变的：宿主启动时把 client.js 的 rev 记进清单，
+// 之后覆盖文件，浏览器再按旧 rev 取会被拒（404）——
+// 表现正是「web boot: 1 entry did not activate / import failed」。
+// 所以只要应用在跑，就必须整机重启，光刷页面没用。
+function appRunning() {
+  try {
+    const out = require('node:child_process').execSync(
+      'tasklist /FI "IMAGENAME eq DeepSeek Harness.exe"',
+      { encoding: 'utf8' },
+    );
+    return out.toLowerCase().indexOf('deepseek harness.exe') >= 0;
+  } catch {
+    return false;
+  }
+}
+
+console.log('');
+if (appRunning()) {
+  console.log('⚠ DSH 正在运行 —— 同步后必须「退出应用再打开」（或点错误框里的重启），刷新页面一定失败。');
+} else {
+  console.log('DSH 没在运行，下次启动会直接读到新版本。');
+}
