@@ -99,4 +99,18 @@ function matchRange(query, text) {
   return { start: idx, end: idx + q.length };
 }
 
-export { normalize, compact, fieldScore, itemScore, rankItems, matchRange, KIND_WEIGHT };
+/**
+ * 从一条消息里裁出命中前后各若干字的片段，两头用省略号标记。
+ * 命中位置由调用方给出（避免重复做小写化）。
+ */
+function makeSnippet(text, at, length, pad) {
+  const src = String(text == null ? '' : text).replace(/\s+/g, ' ');
+  const room = pad == null ? 34 : pad;
+  const start = Math.max(0, at - room);
+  const end = Math.min(src.length, at + length + room);
+  const head = start > 0 ? '…' : '';
+  const tail = end < src.length ? '…' : '';
+  return head + src.slice(start, end) + tail;
+}
+
+export { normalize, compact, fieldScore, itemScore, rankItems, matchRange, makeSnippet, KIND_WEIGHT };

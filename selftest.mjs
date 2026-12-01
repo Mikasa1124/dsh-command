@@ -3,7 +3,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { rankItems, fieldScore, normalize, matchRange } from './core.js';
+import { rankItems, fieldScore, normalize, matchRange, makeSnippet } from './core.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 let pass = 0;
@@ -142,6 +142,33 @@ check('index.js 只 import node: 内置模块', () => {
   return mods.every((m) => m.startsWith('node:')) ? true : JSON.stringify(mods);
 });
 check('index.js 声明 inject connection', () => (host.includes("inject = ['connection']") ? true : '缺 inject'));
+
+console.log('\n消息检索: 片段与契约');
+check('makeSnippet 保命中、两侧补省略号', () => {
+  const text = 'x'.repeat(200) + '命中片段' + 'y'.repeat(200);
+  const at = text.indexOf('命中片段');
+  const snip = makeSnippet(text, at, 4, 10);
+  const ok = snip.includes('命中片段') && snip.startsWith('…') && snip.endsWith('…');
+  return ok ? true : snip;
+});
+check('makeSnippet 头部命中时不加前省略号', () => {
+  const snip = makeSnippet('开头就有命中', 0, 2, 10);
+  return snip.startsWith('…') ? '多了前省略号: ' + snip : true;
+});
+check('makeSnippet 折叠换行成单行', () => {
+  const snip = makeSnippet('第一行\n\n第二行 命中', 9, 2, 20);
+  return snip.includes('\n') ? '没折叠换行' : true;
+});
+check('client.js 有消息搜索与跳转的实现', () => {
+  const need = ['api/dsh-command.search', 'function jumpToMessage', 'function highlightNeedle', 'function findSessionSearchInput'];
+  const miss = need.filter((k) => !client.includes(k));
+  return miss.length === 0 ? true : '缺 ' + miss.join(', ');
+});
+check('index.js 注册搜索路由', () => (host.includes('/api/dsh-command.search') ? true : '缺 search 路由'));
+check('index.js 的索引按字节增量推进（有 nextByte 游标）', () => {
+  const ok = host.includes('entry.nextByte') && host.includes('function advanceFile');
+  return ok ? true : '没有增量游标，会一次性解压全部会话';
+});
 
 const pkg = JSON.parse(fs.readFileSync(path.join(here, 'package.json'), 'utf8'));
 check('package.json 声明 web 客户端与 patch', () => {
