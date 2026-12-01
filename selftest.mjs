@@ -384,7 +384,7 @@ check('客户端把会话标题一起发给宿主（二次校验）', () => {
 check('client.js 面板开着时不画黄框（否则压在半透明遮罩上）', () => {
   if (!client.includes('function waitOverlayGone')) return '缺 waitOverlayGone';
   if (!client.includes('querySelector(".dshc-overlay")) return null')) return '缺面板存在性判断';
-  if (!client.includes('overlayGone ? markElement(el, label) : null')) return '画框未受 overlayGone 约束';
+  if (!client.includes('overlayGone ? markElement(')) return '画框未受 overlayGone 约束';
   return true;
 });
 
@@ -442,6 +442,26 @@ check('client.js 按序号定位（折叠消息文本比对必失手）', () => 
 
 check('client.js reveal 日志带 contentPos/steps（能直接算出该滚到哪）', () => {
   return client.includes('contentPos: how.contentPos == null ? -1 : how.contentPos') ? true : '缺诊断字段';
+});
+
+check('client.js 到位判定按可见比例（1000px 高行也能算到位）', () => {
+  if (!client.includes('function viewportInfo(')) return '缺 viewportInfo';
+  if (!client.includes('var denom = Math.min(h, vh);')) return '缺 min(行高,视口) 归一';
+  if (!client.includes('return info.ratio > 0.7 &&')) return '缺高行判定';
+  return true;
+});
+
+check('client.js 黄框缩小到命中片段（整行 1000px 框看不出命中在哪）', () => {
+  if (!client.includes('function focusBoxInRow(')) return '缺片段定位';
+  if (!client.includes('function markElement(el, label, rect)')) return '缺 rect 参数';
+  if (!client.includes('markElement(focus ? focus.el : el, label, focus ? focus.rect : null)')) return '未按片段画框';
+  return true;
+});
+
+check('client.js 提示文案按实际可见性，不再按滚动手段', () => {
+  if (!client.includes('var landed = isInView(el) || focusVisible;')) return '缺 landed';
+  if (client.includes('how.method === "scrollTop"')) return '还在用旧 method 名单';
+  return true;
 });
 
 console.log('\n' + (failures.length ? '失败 ' + failures.length + ' 项：\n  ' + failures.join('\n  ') : '全部通过 (' + pass + ' 项)'));

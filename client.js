@@ -769,13 +769,14 @@
   async function jumpToHit(hit, toastFn, quiet) {
     var myToken = (jumpToken += 1);
     var key = squash(hit.needle).slice(0, 120);
+    var chunks = needleChunks(hit.needle);
+    var label = "第 " + hit.ordinal + " / " + hit.total + " 条";
     var scroller = conversationScroller();
 
     // 1) 先按序号：页面行数 == 总条数时，rows[ordinal-1] 就是它
     var row = rowByOrdinal(hit.ordinal, hit.total);
     if (row) {
-      try { row.setAttribute("data-dshc-label", "第 " + hit.ordinal + " 条"); } catch (err) { /* ignore */ }
-      await revealEl(row, toastFn, quiet);
+      await revealEl(row, toastFn, quiet, chunks, label);
       beacon("jump-hit", { via: "ordinal-rows", ordinal: hit.ordinal, total: hit.total, rows: topRows().length });
       return true;
     }
@@ -783,8 +784,7 @@
     // 2) 整行比对：已渲染的行里有没有这条消息（不依赖滚动位置）
     row = matchRowByKey(key);
     if (row) {
-      try { row.setAttribute("data-dshc-label", "第 " + hit.ordinal + " 条"); } catch (err) { /* ignore */ }
-      await revealEl(row, toastFn, quiet);
+      await revealEl(row, toastFn, quiet, chunks, label);
       beacon("jump-hit", { via: "row-match", ordinal: hit.ordinal, total: hit.total, rows: topRows().length });
       return true;
     }
@@ -824,21 +824,19 @@
       var fresh = rowsBefore(rowsNow, pivot);
       row = rowByOrdinal(hit.ordinal, hit.total, rowsNow) || matchRowByKey(key, fresh) || matchRowByKey(key, rowsNow);
       if (row) {
-        try { row.setAttribute("data-dshc-label", "第 " + hit.ordinal + " 条"); } catch (err) { /* ignore */ }
-        await revealEl(row, toastFn, quiet);
+        await revealEl(row, toastFn, quiet, chunks, label);
         beacon("jump-hit", { via: "row-paged", ordinal: hit.ordinal, rounds: paged, rows: rowsNow.length, total: hit.total, grew: port.scrollHeight > growMark });
         return true;
       }
       if (port.scrollHeight === growMark) stall += 1; else stall = 0;
     }
 
-    // 3) 退路：词块 + 扫屏
-    var chunks = needleChunks(hit.needle);
+    // 3) 退路：词块 + 扫屏（chunks 已在函数开头算好）
     var node = findTextNode(chunks);
     if (node) {
       var fallback = rowOf(node);
       if (fallback) {
-        await revealEl(fallback, toastFn, quiet);
+        await revealEl(fallback, toastFn, quiet, chunks, label);
         beacon("jump-hit", { via: "chunk-fallback", ordinal: hit.ordinal });
         return true;
       }
@@ -927,6 +925,56 @@
     }
   }
 
+  /** 元素在视口里的真实状态。ratio 是「可见高度 / 较小的那一边」，
+   *  所以比视口还高的行也能算出有意义的值（原来的 bottom < 视口 判定对高行永远不成立）。 */
+  function viewportInfo(el) {
+    var vh = window.innerHeight || 900;
+    var r = el.getBoundingClientRect();
+    var h = Math.max(1, r.height || (r.bottom - r.top));
+    var visible = Math.min(r.bottom, vh) - Math.max(r.top, 0);
+    var denom = Math.min(h, vh);
+    return { rect: r, vh: vh, height: h, visible: visible, ratio: visible / denom };
+  }
+
+  /** 到位判定：普通行要完整进视口；超高行只要铺满大部分视口且上边缘没跑太远。 */
+  function isInView(el) {
+    // 等遮罩的这段时间布局可能又动了，画之前重算一次片段矩形
+    if (chunks && chunks.length) focus = focusBoxInRow(el, chunks) || focus;
+    var info = viewportInfo(el);
+    if (info.height >= info.vh - 40) {
+      return info.ratio > 0.7 && info.rect.top > -info.height * 0.6 && info.rect.top < info.vh * 0.5;
+    }
+    return info.rect.top >= 0 && info.rect.bottom <= info.vh - 4;
+  }
+
+  /** 在某个行里定位命中片段，返回 { el, rect } —— 用来画一个精确的小黄框。
+   *  squashed 长度不变，所以能直接用词块在文本节点里 indexOf。 */
+  function focusBoxInRow(row, chunks) {
+    if (!row || !chunks || !chunks.length) return null;
+    var walker;
+    try { walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT, null); } catch (err) { return null; }
+    var node = null;
+    while ((node = walker.nextNode())) {
+      var text = String(node.nodeValue || "");
+      if (text.length < 2) continue;
+      var lower = text.toLowerCase();
+      for (var c = 0; c < chunks.length; c += 1) {
+        var at = lower.indexOf(chunks[c]);
+        if (at < 0) continue;
+        var span = Math.max(1, Math.min(chunks[c].length, text.length - at));
+        var range = document.createRange();
+        try { range.setStart(node, at); range.setEnd(node, at + span); } catch (err) { continue; }
+        var rect = range.getBoundingClientRect();
+        if (!rect || (rect.width < 4 && rect.height < 4)) continue;
+        var holder = node.parentElement;
+        if (!holder) continue;
+        // 让浮动框贴在片段所在行的高度上：向上取到 rect 顶部，高度只覆盖这一行文字
+        return { el: holder, rect: rect };
+      }
+    }
+    return null;
+  }
+
   /** 候选滚动容器：内容滚动器 + DSH 自己的滚动宿主，都试一遍。
    *  实测只有 scrollBody 的 scrollTop 会响应写入，但保留宿主作为备选，
    *  万一将来 DOM 结构变了还能自愈。 */
@@ -949,10 +997,7 @@
     var viewport = window.innerHeight || 900;
     var trace = [];
     function rectOf() { return el.getBoundingClientRect(); }
-    function inView() {
-      var r = rectOf();
-      return r.top > 8 && r.bottom < viewport - 8;
-    }
+    function inView() { return isInView(el); }
     function note(stage, port, before, after, extra) {
       if (trace.length >= 10) return;
       var r = rectOf();
@@ -998,7 +1043,9 @@
       }
       // 目标 = 元素的「内容坐标」减去半个视口。内容坐标在滚动下不变，可反复使用。
       var contentPos = rectOf().top + port.scrollTop;
-      target = Math.max(0, Math.min(port.scrollHeight - port.clientHeight, contentPos - viewport / 2));
+      // 超高行不居中：居中会让命中片段落到视口外，改成把行顶放到视口上方 15% 处
+      var offset = rectOf().height >= viewport - 40 ? viewport * 0.15 : viewport / 2;
+      target = Math.max(0, Math.min(port.scrollHeight - port.clientHeight, contentPos - offset));
       var before = port.scrollTop;
       port.scrollTop = target;
       var after = port.scrollTop;
@@ -1058,69 +1105,106 @@
     return false;
   }
 
-  function markElement(el, label) {
+  /** 画黄框。rect 可以显式给（命中片段的精确矩形）；不给就从元素本身取。
+   *  超高行只框顶部三行高度的窄条，整行 1000px 的框看不出命中在哪。 */
+  function markElement(el, label, rect) {
     if (!el || !el.getBoundingClientRect) return null;
     // 面板还开着就不画：黄框挂在 body 上，会压过半透明遮罩和面板本体，
     // 看起来就像「框浮在面板上面」。
     try {
       if (document.querySelector(".dshc-overlay")) return null;
     } catch (err) { /* ignore */ }
-    var rect = el.getBoundingClientRect();
-    if (!rect || (rect.width === 0 && rect.height === 0)) return null;
-    var box = document.createElement("div");
-    box.className = "dshc-mark";
-    box.style.left = Math.round(rect.left - 4) + "px";
-    box.style.top = Math.round(rect.top - 4) + "px";
-    box.style.width = Math.round(rect.width + 8) + "px";
-    box.style.height = Math.round(rect.height + 8) + "px";
+    var box = rect;
+    if (!box) {
+      var own = el.getBoundingClientRect();
+      var vh = window.innerHeight || 900;
+      var height = Math.min(own.height, Math.max(28, Math.min(76, vh * 0.12)));
+      box = { left: own.left, top: own.top, width: own.width, height: height };
+    }
+    if (!box || (box.width === 0 && box.height === 0)) return null;
+    var div = document.createElement("div");
+    div.className = "dshc-mark";
+    div.style.left = Math.round(box.left - 4) + "px";
+    div.style.top = Math.round(box.top - 4) + "px";
+    div.style.width = Math.round(box.width + 8) + "px";
+    div.style.height = Math.round(box.height + 8) + "px";
     if (label) {
       var tag = document.createElement("div");
       tag.className = "dshc-mark-tag";
       tag.textContent = label;
-      box.appendChild(tag);
+      div.appendChild(tag);
     }
-    document.body.appendChild(box);
+    document.body.appendChild(div);
     setTimeout(function () {
-      box.style.opacity = "0";
+      div.style.opacity = "0";
       setTimeout(function () {
-        try { box.remove(); } catch (err) { /* ignore */ }
+        try { div.remove(); } catch (err) { /* ignore */ }
       }, 320);
     }, 2600);
-    return rect;
+    return box;
   }
 
-  async function revealEl(el, toastFn, quiet) {
+  /** 滚到某个元素并标出命中。
+   *  chunks/label 由 jumpToHit 传进来：chunks 用来在行内定位命中片段的精确矩形，
+   *  label 写在黄框上让你能核对该不该是这个。
+   *  文案判断看「实际是否可见」，不是看用了哪种滚动手段。 */
+  async function revealEl(el, toastFn, quiet, chunks, label) {
     if (!el || !el.isConnected) {
       if (toastFn) toastFn("那句话已经不在页面上了，再搜一次");
       return false;
     }
     var how = await scrollElementIntoView(el);
     await sleep(60);
+
+    // 行太高时，命中片段可能还在视口外：按片段的精确矩形再对齐一次
+    var focus = focusBoxInRow(el, chunks);
+    if (focus && !quiet) {
+      var fr = focus.rect;
+      var vh = window.innerHeight || 900;
+      if (fr.top < 0 || fr.bottom > vh - 8) {
+        try { focus.el.scrollIntoView({ block: "center" }); } catch (err) { /* ignore */ }
+        await sleep(120);
+        focus = focusBoxInRow(el, chunks) || focus;
+      }
+    }
+
     // 面板还在（Alt+↑↓ 预览）就别画框，只把页面滚到位
     var overlayGone = await waitOverlayGone(quiet ? 0 : 320);
-    var rect = el.getBoundingClientRect();
-    var label = el.getAttribute && el.getAttribute("data-dshc-label") ? el.getAttribute("data-dshc-label") : "";
-    var painted = overlayGone ? markElement(el, label) : null;
+    var info = viewportInfo(el);
+    var painted = overlayGone ? markElement(focus ? focus.el : el, label, focus ? focus.rect : null) : null;
     var port = findScrollport();
+    var focusVisible = false;
+    if (focus) {
+      var fr2 = focus.rect;
+      var vh2 = window.innerHeight || 900;
+      focusVisible = fr2.bottom > 0 && fr2.top < vh2;
+    }
+    var landed = isInView(el) || focusVisible;
     beacon("reveal", {
       ok: !!painted,
+      landed: landed,
       method: how.method,
       steps: how.steps == null ? -1 : how.steps,
       trace: how.trace || [],
       contentPos: how.contentPos == null ? -1 : how.contentPos,
       overlayGone: overlayGone,
-      top: Math.round(rect.top),
-      height: Math.round(rect.height),
-      inView: rect.top > 0 && rect.bottom < (window.innerHeight || 900),
+      top: Math.round(info.rect.top),
+      height: Math.round(info.height),
+      ratio: Math.round(info.ratio * 100) / 100,
+      inView: landed,
+      focused: !!focus,
       portCls: port ? String(port.className || "").slice(0, 30) : "none",
       scrollTop: port ? Math.round(port.scrollTop) : -1,
       scrollHeight: port ? port.scrollHeight : -1,
-      text: String(el.textContent || "").replace(/\s+/g, " ").slice(0, 30),
+      text: String((focus ? focus.el.textContent : el.textContent) || "").replace(/\s+/g, " ").slice(0, 30),
     });
     if (!quiet && toastFn) {
-      toastFn(how.method === "scrollTop" || how.method === "wheel" || how.method === "already-visible"
-        ? "已定位（黄框标出）"
-        : "找到了，但滚动没生效");
+      var head = String((focus ? focus.el.textContent : el.textContent) || "").replace(/\s+/g, " ").trim().slice(0, 16);
+      if (landed) {
+        toastFn((label ? label + " · " : "") + (head || "已定位"));
+      } else {
+        toastFn("找到第 " + (label || "目标") + " 条，但没能滚进可视区");
+      }
     }
     return true;
   }
