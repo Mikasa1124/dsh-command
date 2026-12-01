@@ -196,6 +196,21 @@ check('client.js 允许单字中文搜索', () => {
   return client.includes('q.length === 1 && /[a-z0-9]/.test(q)') ? true : "没放行单字中文";
 });
 
+check('client.js 按消息块去重（同一句话不占多行）', () => {
+  return client.includes('var key = block || item.el') ? true : "还在按文本节点去重";
+});
+check('client.js 索引会被对话更新作废', () => {
+  const need = ['function watchConversation', 'MutationObserver'];
+  const miss = need.filter((k) => !client.includes(k));
+  return miss.length === 0 ? true : '缺 ' + miss.join(', ');
+});
+check('client.js 高亮互斥（不留满地黄块）', () => {
+  return client.includes('function clearHighlight') ? true : '没有 clearHighlight';
+});
+check('client.js 空查询按使用频率排序', () => {
+  return client.includes('if (!hasQuery) base = sortByUsage(base)') ? true : '没有 frecency 排序';
+});
+
 check('client.js 搜索走缓存索引（不每次按键重建）', () => {
   const need = ['function ensureDomIndex', 'index.nodes', 'lower.indexOf(q)'];
   const miss = need.filter((k) => !client.includes(k));

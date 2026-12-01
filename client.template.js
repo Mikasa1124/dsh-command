@@ -132,6 +132,39 @@
     }
   }
 
+  // 用得多的排前面：次数为主，24 小时内用过的再加一档
+  var USAGE_KEY = "dshcUsage";
+
+  function readUsage() {
+    try { return JSON.parse(window.localStorage.getItem(USAGE_KEY) || "{}") || {}; } catch (err) { return {}; }
+  }
+
+  function bumpUsage(id) {
+    if (!id) return;
+    try {
+      var usage = readUsage();
+      var cur = usage[id] || { n: 0, at: 0 };
+      usage[id] = { n: cur.n + 1, at: Date.now() };
+      window.localStorage.setItem(USAGE_KEY, JSON.stringify(usage));
+    } catch (err) { /* ignore */ }
+  }
+
+  function usageScore(id) {
+    var usage = readUsage();
+    var hit = usage[id];
+    if (!hit) return 0;
+    var fresh = Date.now() - Number(hit.at || 0) < 24 * 3600 * 1000 ? 1.5 : 0;
+    return Number(hit.n || 0) + fresh;
+  }
+
+  function sortByUsage(items) {
+    if (items.length < 2) return items;
+    return items.slice().sort(function (a, b) {
+      var d = usageScore(b.id) - usageScore(a.id);
+      return d !== 0 ? d : 0;
+    });
+  }
+
   function copyWorkspacePath() {
     var cur = window.__dshCommandCurrent;
     if (cur && cur.project) return copyText(cur.project);
@@ -144,18 +177,6 @@
     try { return window.localStorage && window.localStorage.getItem('dshcDebug') === '1'; } catch (err) { return false; }
   }
 
-  function relativeTime(ms) {
-    var diff = Date.now() - Number(ms || 0);
-    if (!isFinite(diff) || diff < 0) return '';
-    var min = Math.floor(diff / 60000);
-    if (min < 1) return '刚刚';
-    if (min < 60) return min + ' 分钟前';
-    var hour = Math.floor(min / 60);
-    if (hour < 24) return hour + ' 小时前';
-    var day = Math.floor(hour / 24);
-    if (day < 30) return day + ' 天前';
-    return new Date(Number(ms)).toISOString().slice(0, 10);
-  }
 
   // 只取「当前会话」= 最近写入的那个会话文件，用来复制工作区路径 / 导出本会话。
   // 不产出会话条目：会话搜索平台自己的 Ctrl+K 就能做，重复做没意义，而且命中跳不过去。
@@ -190,6 +211,16 @@
   // ===== 当前会话内查找（纯 DOM，不碰宿主） =====
   // 只搜当前会话，因为跨会话的命中跳不过去——搜出来只是噪音。
   // 命中的节点引用直接留着，回车就拿它 scrollIntoView，比再找一遍准。
+
+  // 只允许一个高亮块存在，连按几次回车不会留下满地黄色
+  var highlighted = null;
+
+  function clearHighlight() {
+    if (!highlighted) return;
+    if (highlighted.timer) clearTimeout(highlighted.timer);
+    try { highlighted.el.style.backgroundColor = highlighted.prev; } catch (err) { /* ignore */ }
+    highlighted = null;
+  }
 
   function skipNode(el) {
     if (!el) return true;
@@ -234,6 +265,26 @@
     return domIndex;
   }
 
+  var domWatcher = null;
+
+  // 面板开着的时候对话还在流式更新，索引必须跟着作废，
+  // 否则「我刚说的那句话」永远搜不到。
+  function watchConversation() {
+    if (domWatcher || typeof MutationObserver === "undefined") return;
+    var timer = 0;
+    domWatcher = new MutationObserver(function (records) {
+      for (var i = 0; i < records.length; i += 1) {
+        var target = records[i].target;
+        var el = target && (target.nodeType === 1 ? target : target.parentElement);
+        if (el && el.closest && el.closest(".dshc-overlay")) continue;
+        if (timer) clearTimeout(timer);
+        timer = setTimeout(function () { domIndex = { at: 0, nodes: [], chars: 0, partial: false }; }, 400);
+        return;
+      }
+    });
+    domWatcher.observe(document.body, { childList: true, subtree: true, characterData: true });
+  }
+
   function ensureDomIndex(maxAgeMs) {
     var age = Date.now() - domIndex.at;
     if (!domIndex.at || age > (maxAgeMs || 8000)) return buildDomIndex();
@@ -253,11 +304,14 @@
       var item = nodes[i];
       var at = item.lower.indexOf(q);
       if (at < 0) continue;
-      if (seen.indexOf(item.el) >= 0) continue;
-      seen.push(item.el);
+      // 一条消息常被拆成多个文本节点，按「消息块」去重，否则同一句话会占好几行
+      var block = null;
+      try { block = item.el.closest("[data-message-id],[data-role],[class*=message]"); } catch (err) { block = null; }
+      var key = block || item.el;
+      if (seen.indexOf(key) >= 0) continue;
+      seen.push(key);
       var role = "原文";
       try {
-        var block = item.el.closest("[data-message-id],[data-role],[class*=message]");
         if (block) {
           var who = (block.getAttribute("data-role") || block.className || "").toLowerCase();
           if (who.indexOf("user") >= 0 || who.indexOf("human") >= 0) role = "你";
@@ -270,7 +324,6 @@
         label: makeSnippetClient(item.text, at, q.length),
         detail: role + " · 本会话",
         node: item.el,
-        needle: String(item.text).slice(Math.max(0, at - 12), at + q.length + 12).trim(),
       });
       if (rows.length >= max) break;
     }
@@ -380,7 +433,9 @@
         }, [query]);
 
         var items = useMemo(function () {
+          var hasQuery = !!String(query || "").trim();
           var base = rankItems(actions.concat(COMMANDS), query, 40);
+          if (!hasQuery) base = sortByUsage(base);
           if (!String(query || '').trim()) return base;
           // 搜正文时，命中消息排最前（服务端已按时间倒序）
           return messages.concat(base);
@@ -443,12 +498,14 @@
           return function () { clearTimeout(t); };
           // 打开就先建好索引，别等用户敲第一个字才开始扫
           if (open) {
+            watchConversation();
             var warm = setTimeout(function () { ensureDomIndex(0); }, 16);
             return function () { clearTimeout(warm); };
           }
         }, [open]);
 
         var runItem = useCallback(function (item, opts) {
+          if (item && item.id) bumpUsage(item.id);
           if (!item) return;
           opts = opts || {};
           if (item.kind === 'message') {
@@ -461,10 +518,11 @@
             try {
               el.scrollIntoView({ block: 'center' });
             } catch (err) { /* ignore */ }
-            var prev = el.style.backgroundColor;
-            el.style.transition = 'background-color .3s';
-            el.style.backgroundColor = 'rgba(255,214,102,.38)';
-            setTimeout(function () { el.style.backgroundColor = prev; }, 2400);
+            clearHighlight();
+            highlighted = { el: el, prev: el.style.backgroundColor, timer: 0 };
+            el.style.transition = "background-color .3s";
+            el.style.backgroundColor = "rgba(255,214,102,.38)";
+            highlighted.timer = setTimeout(clearHighlight, 2400);
             pushToast('已定位到那句话');
             return;
           }
