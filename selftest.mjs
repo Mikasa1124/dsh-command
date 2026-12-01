@@ -265,7 +265,7 @@ check('client.js 空查询按使用频率排序', () => {
 });
 
 check('client.js 命中之间用 Alt+↑↓ 平移且不关面板', () => {
-  const need = ['e.altKey && (e.key', 'jumpToHit(target.hit, pushToast, true)'];
+  const need = ['e.altKey && (e.key', 'jumpToHit(jumpTarget.hit, pushToast, true)'];
   const miss = need.filter((k) => !client.includes(k));
   return miss.length === 0 ? true : '缺 ' + miss.join(', ');
 });
@@ -302,6 +302,61 @@ check('package.json 声明 web 客户端与 patch', () => {
 check('package.json 零依赖', () => {
   const d = Object.keys(pkg.dependencies || {}).length + Object.keys(pkg.devDependencies || {}).length;
   return d === 0 ? true : d + ' 个依赖';
+});
+
+check('client.js 输入法回车不执行条目（isComposing / 229）', () => {
+  const need = ['isComposing', 'keyCode === 229'];
+  const missing = need.filter((k) => !client.includes(k));
+  return missing.length ? '缺 ' + missing.join(', ') : true;
+});
+
+check('client.js 跳转有并发令牌，旧任务会自行退出', () => {
+  if (!client.includes('var jumpToken = 0;')) return '缺跳转令牌';
+  if (!client.includes('myToken !== jumpToken')) return '缺令牌比对';
+  if (!client.includes('jump-aborted')) return '缺中止日志';
+  return true;
+});
+
+check('client.js openRef 声明在赋值之前（否则渲染即崩）', () => {
+  const decl = client.indexOf('var openRef = useRef(false);');
+  const use = client.indexOf('openRef.current = open;');
+  if (decl < 0 || use < 0) return '缺 openRef';
+  return decl < use ? true : 'openRef 被提前赋值，会 Cannot set property of undefined';
+});
+
+check('client.js 列表内滚动不调用 scrollIntoView（避免连带滚对话区）', () => {
+  const at = client.indexOf('[data-active="1"]');
+  if (at < 0) return '找不到活动行查询';
+  const effect = client.slice(at, at + 500);
+  return effect.includes('scrollIntoView') ? '仍在使用 scrollIntoView' : true;
+});
+
+check('client.js 搜不到原文时不顺手执行动作', () => {
+  return client.includes('actionMatchedByQuery') ? true : '缺 actionMatchedByQuery';
+});
+
+check('宿主 查询串截断到 200 字符', () => {
+  return host.includes('const Q_MAX_CHARS = 200;') && host.includes('clampQ(') ? true : '缺 clampQ';
+});
+
+check('宿主 显式 session 找不到时不改搜别的会话', () => {
+  if (!host.includes('sessionMissing: true')) return '缺 sessionMissing';
+  if (host.includes('findSessionFile(sessionId) || listSessionFiles()[0]')) return '仍保留静默回退';
+  return true;
+});
+
+check('宿主 下载文件名做了清洗', () => {
+  return host.includes('safeFileName(id)') ? true : '缺 safeFileName';
+});
+
+check('client.js 输入框只在可见候选里取（不抓隐藏 textarea）', () => {
+  if (!client.includes('rect.width < 40 || rect.height < 12')) return '缺可见性过滤';
+  if (!client.includes('aria-hidden')) return '缺 aria-hidden 过滤';
+  return true;
+});
+
+check('client.js 使用频率只记动作与命令', () => {
+  return client.includes('item.kind !== "message") bumpUsage') ? true : '消息命中也在累加使用频率';
 });
 
 console.log('\n' + (failures.length ? '失败 ' + failures.length + ' 项：\n  ' + failures.join('\n  ') : '全部通过 (' + pass + ' 项)'));

@@ -31,6 +31,19 @@ function sessionsRoot() {
   return path.join(os.homedir(), '.dsh', 'sessions');
 }
 
+/** 关键词长度上限：再长的查询串只会拖慢逐条比对，没有任何检索价值。 */
+const Q_MAX_CHARS = 200;
+
+/** 查询串清洗：去空白、截断、避免控制字符进入正则/日志。 */
+function clampQ(value) {
+  return String(value || '').replace(/[\u0000-\u001f]/g, '').trim().slice(0, Q_MAX_CHARS);
+}
+
+/** 下载文件名清洗：引号/换行会把 header 拆坏。 */
+function safeFileName(value) {
+  return String(value || 'session').replace(/[^0-9A-Za-z._-]+/g, '_').slice(0, 60) || 'session';
+}
+
 function frameStarts(buf, limit) {
   const starts = [];
   const end = Math.min(buf.length - 4, limit || buf.length);
@@ -345,11 +358,16 @@ function listSessionFiles() {
 }
 
 function searchSession(sessionId, query, limit, budget) {
-  const q = String(query || '').trim().toLowerCase();
+  const q = clampQ(query).toLowerCase();
   if (!q) return { hits: [], total: 0, indexed: 0, done: true };
 
-  const item = findSessionFile(sessionId) || listSessionFiles()[0];
-  if (!item) return { hits: [], total: 0, indexed: 0, done: true };
+  const asked = String(sessionId || "").trim();
+  const matched = asked ? findSessionFile(asked) : null;
+  // 明确指定了会话却找不到：直接返回「没有这个会话」，
+  // 绝不能退到「最近的那个会话」——那样会把别的会话的命中当成当前会话的。
+  if (asked && !matched) return { hits: [], total: 0, indexed: 0, done: true, sessionMissing: true, asked };
+  const item = matched || listSessionFiles()[0];
+  if (!item) return { hits: [], total: 0, indexed: 0, done: true, sessionMissing: !!asked };
 
   const entry = advanceSession(item, budget == null ? 4 * 1024 * 1024 : budget);
   const max = Math.min(Math.max(Number(limit) || 30, 1), 100);
@@ -482,7 +500,7 @@ export function apply(ctx) {  diagLog({ ev: 'host-apply', pid: process.pid });
           const started = Date.now();
           const result = searchSession(
             url.searchParams.get('session') || '',
-            url.searchParams.get('q') || '',
+            clampQ(url.searchParams.get('q')),
             url.searchParams.get('limit') || 30,
           );
           return jsonResponse({ ...result, ms: Date.now() - started });
@@ -499,12 +517,12 @@ export function apply(ctx) {  diagLog({ ev: 'host-apply', pid: process.pid });
       fetch: async (request) => {
         try {
           const url = new URL(request.url, 'http://localhost');
-          const q = url.searchParams.get('q') || '';
+          const q = clampQ(url.searchParams.get('q'));
           const { markdown, id } = exportMarkdown(url.searchParams.get('id'), q);
           return new Response(markdown, {
             headers: {
               'content-type': 'text/markdown; charset=utf-8',
-              'content-disposition': `attachment; filename="${id}.md"`,
+              'content-disposition': `attachment; filename="${safeFileName(id)}.md"`,
               'cache-control': 'no-store',
             },
           });

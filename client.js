@@ -275,11 +275,25 @@
     { id: 'cmd-file', kind: 'command', label: '/file', detail: '附加文件', aliases: ['file', 'fjwj'] },
   ];
 
+  /** 输入框：必须是“看得见”的那个。
+   *  文档里常有隐藏 textarea（量宽、复制兜底），抓错就等于往空气里打字。
+   *  对话框固定在界面底部，所以取“底边最靠下”的那个可见候选。 */
   function composerEl() {
-    var el = document.querySelector('textarea');
-    if (el) return el;
-    var editable = document.querySelector('[contenteditable="true"]');
-    return editable || null;
+    var nodes = [];
+    try { nodes = Array.prototype.slice.call(document.querySelectorAll('textarea,[contenteditable="true"]')); } catch (err) { return null; }
+    var best = null;
+    var bestBottom = -Infinity;
+    for (var i = 0; i < nodes.length; i += 1) {
+      var el = nodes[i];
+      if (el.closest && el.closest(".dshc-overlay")) continue;
+      if (el.disabled || el.readOnly) continue;
+      if (el.getAttribute && el.getAttribute("aria-hidden") === "true") continue;
+      var rect = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
+      if (!rect || rect.width < 40 || rect.height < 12) continue;
+      var bottom = rect.top + rect.height;
+      if (bottom > bestBottom) { bestBottom = bottom; best = el; }
+    }
+    return best;
   }
 
   function focusComposer() {
@@ -496,6 +510,7 @@
           total: data.total || 0,
           indexed: data.indexed || 0,
           done: data.done !== false,
+          sessionMissing: !!data.sessionMissing,
         };
       })
       .catch(function (err) {
@@ -675,7 +690,12 @@
     return document.scrollingElement || document.documentElement;
   }
 
+  // 连按 Alt+↑↓ 会并发起多次跳转，翻页循环最长 60 轮，两个任务会互相抢滚动位置。
+  // 令牌递增后旧任务自己退出，只有最后发起的那个能落地。
+  var jumpToken = 0;
+
   async function jumpToHit(hit, toastFn, quiet) {
+    var myToken = (jumpToken += 1);
     var key = squash(hit.needle).slice(0, 120);
     var scroller = conversationScroller();
 
@@ -698,6 +718,7 @@
     var port = findScrollport() || scroller;
     var stall = 0;
     for (var round = 0; round < 60 && stall < 2; round += 1) {
+      if (myToken !== jumpToken) { beacon("jump-aborted", { ordinal: hit.ordinal, round: round }); return false; }
       var heightBefore = port.scrollHeight;
       port.scrollTop = 0;
       await sleep(280);
@@ -1002,12 +1023,15 @@
         var [active, setActive] = useState(0);
         var [toast, pushToast] = useToast();
         var inputRef = useRef(null);
+        var openRef = useRef(false);
+        openRef.current = open; // 热键回调里要读最新值，所以每次渲染同步一次
         var listRef = useRef(null);
 
         var actions = useMemo(builtinActions, []);
         var [messages, setMessages] = useState([]);
         var hintText = (function () {
           var q = String(query || '').trim();
+          if (searchMeta && searchMeta.missing) return "没认出当前是哪个会话，切一下会话再试";
           if (q.length === 1 && /[a-z0-9]/.test(q)) return "单个字母会命中一切，多打几个字";
           return '本会话里没有匹配的内容';
         })();
@@ -1030,7 +1054,15 @@
               return searchHistory(cur && cur.id, parsed.q).then(function (res) {
                 if (!alive) return;
                 setMessages(res.hits);
-                setSearchMeta({ total: res.total, indexed: res.indexed, done: res.done, ms: Date.now() - t0 });
+                setSearchMeta({
+                  total: res.total,
+                  indexed: res.indexed,
+                  done: res.done,
+                  missing: res.sessionMissing,
+                  ms: Date.now() - t0,
+                });
+                // 会话判定失败时不要继续轮询：否则每 260ms 打一次宿主，还是空结果
+                if (res.sessionMissing) return;
                 // 索引还没跑完：继续吃，吃完再刷一次结果
                 if (!res.done) timer = setTimeout(run, 260);
               });
@@ -1094,11 +1126,12 @@
               keysSeen += 1;
               beacon('key-seen', { key: String(e.key).slice(0, 12), code: String(e.code || '').slice(0, 16) });
             }
-            if (e.key === 'Escape') {
-              setOpen(function (was) {
-                if (was) { e.preventDefault(); e.stopPropagation(); setQuery(''); }
-                return false;
-              });
+            if (e.key === "Escape" && openRef.current) {
+              // preventDefault 必须在事件本身同步执行，不能放进 setState 的 updater
+              e.preventDefault();
+              e.stopPropagation();
+              setOpen(false);
+              setQuery("");
             }
           }
           window.addEventListener('keydown', onKey, true);
@@ -1116,7 +1149,8 @@
         }, [open]);
 
         var runItem = useCallback(function (item, opts) {
-          if (item && item.id) bumpUsage(item.id);
+          // 消息命中的 id 是临时的（hit-3-1707），记进使用频率毫无意义还会把存储灌满
+          if (item && item.id && item.kind !== "message") bumpUsage(item.id);
           if (!item) return;
           opts = opts || {};
           if (item.kind === 'message') {
@@ -1145,47 +1179,82 @@
         }, [close, items.length, open, pushToast, query, refresh]);
 
         function onInputKeyDown(e) {
-          if (e.altKey && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+          // 中文输入法：回车用于确认候选词，此时不能执行条目
+          // （e.nativeEvent.isComposing 覆盖现代浏览器，keyCode 229 覆盖旧实现）
+          var composing = (e.nativeEvent && e.nativeEvent.isComposing) || e.keyCode === 229;
+
+          if (composing) return;
+
+          if (e.altKey && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
             e.preventDefault();
-            var step = e.key === 'ArrowDown' ? 1 : -1;
+            var step = e.key === "ArrowDown" ? 1 : -1;
             var nextIndex = active + step;
             if (nextIndex < 0) nextIndex = items.length - 1;
             if (nextIndex >= items.length) nextIndex = 0;
             setActive(nextIndex);
-            var target = items[nextIndex];
-            if (target && target.kind === 'message') jumpToHit(target.hit, pushToast, true);
+            var jumpTarget = items[nextIndex];
+            if (jumpTarget && jumpTarget.kind === "message") jumpToHit(jumpTarget.hit, pushToast, true);
             return;
           }
-          if (e.key === 'ArrowDown') {
+          if (e.key === "ArrowDown") {
             e.preventDefault();
             setActive(function (i) { return items.length ? (i + 1) % items.length : 0; });
             return;
           }
-          if (e.key === 'ArrowUp') {
+          if (e.key === "ArrowUp") {
             e.preventDefault();
             setActive(function (i) { return items.length ? (i - 1 + items.length) % items.length : 0; });
             return;
           }
-          if (e.key === 'Enter') {
+          if (e.key === "Enter") {
             e.preventDefault();
             if (e.ctrlKey || e.metaKey) {
               close();
               exportCurrentSession(pushToast, parseQuery(query).q);
               return;
             }
-            runItem(items[active]);
+            var target = items[active];
+            if (!target) return;
+            // 搜原文没命中时，列表里只剩动作项——这时候回车不该顺手把动作跑掉
+            if (target.kind === "action" && !actionMatchedByQuery(target)) {
+              pushToast("本会话没有命中「" + parseQuery(query).q + "」，回车未执行动作");
+              return;
+            }
+            runItem(target);
             return;
           }
-          if (e.key === 'Tab') {
+          if (e.key === "Tab") {
             e.preventDefault();
             setActive(function (i) { return items.length ? (i + 1) % items.length : 0; });
           }
         }
 
+        // 空查询时所有动作都算「命中」；有查询时必须真的匹配到动作文本，才允许回车执行
+        function actionMatchedByQuery(target) {
+          var parsed = parseQuery(query);
+          if (!parsed.q) return true;
+          if (parsed.mode === "messages") return false;
+          var pool = rankItems(actions.concat(COMMANDS), parsed.q, 40);
+          for (var i = 0; i < pool.length; i += 1) {
+            if (pool[i].id === target.id) return true;
+          }
+          return false;
+        }
+
         useEffect(function () {
           if (!open || !listRef.current) return;
-          var row = listRef.current.querySelector('[data-active="1"]');
-          if (row && row.scrollIntoView) row.scrollIntoView({ block: 'nearest' });
+          var list = listRef.current;
+          var row = list.querySelector('[data-active="1"]');
+          if (!row) return;
+          // 不能用 scrollIntoView：它会把可滚祖先（包括对话区）一起滚走，
+          // 于是选条目时页面自己往上跳。这里只动列表自己的 scrollTop。
+          var listBox = list.getBoundingClientRect();
+          var rowBox = row.getBoundingClientRect();
+          if (rowBox.top < listBox.top) {
+            list.scrollTop -= (listBox.top - rowBox.top) + 6;
+          } else if (rowBox.bottom > listBox.bottom) {
+            list.scrollTop += (rowBox.bottom - listBox.bottom) + 6;
+          }
         }, [active, open]);
 
         if (!open) {
@@ -1234,7 +1303,7 @@
               h('span', null, 'Enter 执行'),
               h('span', null, 'Ctrl+Enter 导出本会话'),
               searchMeta && searchMeta.total
-                ? h('span', null, '本会话命中 ' + searchMeta.total + (searchMeta.capped ? '+' : ''))
+                ? h('span', null, '本会话命中 ' + searchMeta.total)
                 : null,
               h('span', null, '仅当前会话')))),
           toast ? h('div', { className: 'dshc-toast' }, toast) : null);
