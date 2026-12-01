@@ -23,7 +23,10 @@ const ZSTD_MAGIC = [0x28, 0xb5, 0x2f, 0xfd];
 // 标题只需要文件开头一点点内容，别把 3MB 的会话整份解压
 const TITLE_SCAN_BYTES = 512 * 1024;
 const TITLE_MAX_CHARS = 90;
-const EXPORT_MAX_FRAMES = 4000;
+/** 导出条数上限（数的是对话条数，不是 zstd 帧数）：一个会话一万条以上就该分段导出了。 */
+const EXPORT_MAX_FRAMES = 20000;
+/** 诊断日志轮转阈值：超过就转存一份，只保留一个备份。 */
+const DIAG_MAX_BYTES = 512 * 1024;
 
 const titleCache = new Map();
 
@@ -259,13 +262,21 @@ function roleOfEvent(type) {
   return null;
 }
 
-function readFrom(file, from) {
+/** 每次最多读这么多字节日志：按游标一帧一帧往下吃，不必把整个会话读进内存。 */
+const READ_WINDOW_MIN = 4 * 1024 * 1024;
+/** 单帧超过窗口时的上限（正常一帧几十 KB，这里只是防死锁）。 */
+const READ_WINDOW_MAX = 64 * 1024 * 1024;
+/** 索引表只留最近若干个会话，避免一天下来把所有会话都囤在内存里。 */
+const INDEX_KEEP = 3;
+
+function readFrom(file, from, maxBytes) {
   const fd = fs.openSync(file, 'r');
   try {
     const size = fs.fstatSync(fd).size;
-    const len = Math.max(0, size - from);
+    const len = Math.max(0, Math.min(size - from, maxBytes || READ_WINDOW_MIN));
+    if (len <= 0) return Buffer.alloc(0);
     const buf = Buffer.alloc(len);
-    if (len > 0) fs.readSync(fd, buf, 0, len, from);
+    fs.readSync(fd, buf, 0, len, from);
     return buf;
   } finally {
     fs.closeSync(fd);
@@ -296,14 +307,50 @@ function pushMessages(entry, text, fallbackTime) {
 /** 从游标往后吃掉 budget 个解压字符，剩下的下一轮继续。 */
 function advanceSession(item, budget) {
   let entry = sessionIndex.get(item.file);
-  if (!entry || entry.size !== item.stat.size || entry.mtimeMs !== item.stat.mtimeMs) {
-    entry = { file: item.file, size: item.stat.size, mtimeMs: item.stat.mtimeMs, sessionId: item.sessionId, messages: [], nextByte: 0, done: false };
-    sessionIndex.set(item.file, entry);
+
+  if (entry) {
+    const grew = item.stat.size > entry.size;
+    const sameSizeNewMtime = item.stat.size === entry.size && item.stat.mtimeMs !== entry.mtimeMs;
+    if (sameSizeNewMtime || item.stat.size < entry.size) {
+      // 等长但内容变了 = 被重写；变小 = 被截断或换文件。这两种只能重建。
+      entry = null;
+    } else if (grew) {
+      // 追加写入：zstd 是一帧接一帧往后接的，游标继续有效。
+      // 以前这里直接重建，导致「会话一边写、索引一边从头再来」，永远索引不完。
+      entry.size = item.stat.size;
+      entry.mtimeMs = item.stat.mtimeMs;
+      entry.done = false;
+    }
   }
+
+  if (!entry) {
+    entry = {
+      file: item.file,
+      size: item.stat.size,
+      mtimeMs: item.stat.mtimeMs,
+      sessionId: item.sessionId,
+      messages: [],
+      nextByte: 0,
+      done: false,
+      window: READ_WINDOW_MIN,
+    };
+    sessionIndex.set(item.file, entry);
+  } else {
+    // 更新 LRU 顺序（Map 保持插入序）
+    sessionIndex.delete(item.file);
+    sessionIndex.set(item.file, entry);
+    entry.mtimeMs = item.stat.mtimeMs;
+  }
+  while (sessionIndex.size > INDEX_KEEP) {
+    const oldest = sessionIndex.keys().next().value;
+    sessionIndex.delete(oldest);
+  }
+
   if (entry.done) return entry;
 
+  const cursorBefore = entry.nextByte;
   let buf;
-  try { buf = readFrom(item.file, entry.nextByte); } catch { entry.done = true; return entry; }
+  try { buf = readFrom(item.file, entry.nextByte, entry.window); } catch { entry.done = true; return entry; }
   const starts = frameStarts(buf);
   if (!starts.length) {
     if (buf.length === 0) entry.done = true;
@@ -322,6 +369,14 @@ function advanceSession(item, budget) {
     entry.nextByte += end - start;
     if (consumed >= budget) { k += 1; break; }
   }
+
+  // 窗口用完却一个字都没吃下去：说明单帧比窗口大，翻倍再来
+  if (entry.nextByte === cursorBefore && buf.length >= entry.window && entry.window < READ_WINDOW_MAX) {
+    entry.window = Math.min(entry.window * 2, READ_WINDOW_MAX);
+    return entry;
+  }
+  if (entry.nextByte > cursorBefore) entry.window = READ_WINDOW_MIN;
+
   if (k >= starts.length && entry.nextByte >= item.stat.size) entry.done = true;
   return entry;
 }
@@ -465,7 +520,10 @@ function exportMarkdown(id, query) {
       lines.push('## 助手', '', highlightMatches(body.trim(), query), '');
       turns += 1;
     }
-    if (turns > EXPORT_MAX_FRAMES) break;
+    if (turns > EXPORT_MAX_FRAMES) {
+      lines.push('', '---', '', '> 本会话超过 ' + EXPORT_MAX_FRAMES + ' 条，导出到此为止。全文请用宿主日志或分段导出。', '');
+      break;
+    }
   }
   if (turns === 0) lines.push('（没有解析出对话正文）');
   return { markdown: lines.join('\n'), id: safeId, project };
@@ -479,6 +537,18 @@ function jsonResponse(body, status) {
 }
 
 function diagLog(entry) {
+  // 日志会一直追加，这里按大小轮转：转存 .1，只留一份备份。
+  try {
+    const target = path.join(os.homedir(), '.dsh', 'dsh-command-diag.log');
+    const stat = fs.existsSync(target) ? fs.statSync(target) : null;
+    if (stat && stat.size > DIAG_MAX_BYTES) {
+      fs.renameSync(target, target + '.1');
+    }
+  } catch { /* 轮转失败不影响记录 */ }
+  diagAppend(entry);
+}
+
+function diagAppend(entry) {
   try {
     const dir = path.join(os.homedir(), '.dsh');
     fs.mkdirSync(dir, { recursive: true });
@@ -494,7 +564,9 @@ function diagLog(entry) {
  * 给离线自测用：apply() 之外把两个纯读函数暴露出来，
  * 这样不启动 DSH 也能验证「能不能从真实会话里读出标题」。
  */
-export const __test = { listSessions, exportMarkdown, titleFromEvents, searchSession };
+export const __test = {
+  advanceSession,
+  sessionIndex, listSessions, exportMarkdown, titleFromEvents, searchSession };
 
 export function apply(ctx) {  diagLog({ ev: 'host-apply', pid: process.pid });
   try {

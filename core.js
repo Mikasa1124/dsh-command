@@ -94,9 +94,20 @@ function matchRange(query, text) {
   const t = String(text == null ? '' : text);
   if (!q) return null;
   const lower = t.toLowerCase();
-  const idx = lower.indexOf(q);
-  if (idx < 0) return null;
-  return { start: idx, end: idx + q.length };
+  const direct = lower.indexOf(q);
+  if (direct >= 0) return { start: direct, end: direct + q.length };
+
+  // normalize 会把连续空白折成一个空格，拿折叠后的串去原文 indexOf 会漏掉
+  // 「原文两个空格、查询一个空格」这种正常情况。
+  // 这时把查询里的空白编成 \s+ 在原文上搜，拿到的才是真实偏移。
+  const ESCAPE_RE = /[.*+?^${}()|[\]\\]/g;
+  const escapeRe = (s) => s.replace(ESCAPE_RE, (m) => '\\' + m);
+  const body = q.split(' ').filter(Boolean).map(escapeRe).join('\\s+');
+  if (!body) return null;
+  let re;
+  try { re = new RegExp(body, 'i'); } catch { return null; }
+  const m = re.exec(t);
+  return m ? { start: m.index, end: m.index + m[0].length } : null;
 }
 
 /**

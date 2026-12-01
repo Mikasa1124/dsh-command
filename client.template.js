@@ -280,23 +280,31 @@
   // 不产出会话条目：会话搜索平台自己的 Ctrl+K 就能做，重复做没意义，而且命中跳不过去。
   // 当前会话 = 侧栏里高亮的那条（按标题回查），认不出来才退回「最近写入的会话文件」。
   // 只按 mtime 猜的话，打开旧会话不发消息时会指错。
+  // 侧栏高亮项 → 会话对象。用「压扁后最长匹配」打分，而不是第一个撞上的就返回：
+  // 会话标题经常互相包含（「插件」vs「插件跳转」），first-hit 很容易认错。
   function detectActiveSession(list) {
     var selectors = '[aria-current="page"],[aria-current="true"],[data-active="true"],[data-selected="true"]';
-    var nodes;
-    try { nodes = document.querySelectorAll(selectors); } catch (err) { return null; }
+    var nodes = [];
+    try { nodes = Array.prototype.slice.call(document.querySelectorAll(selectors)); } catch (err) { return null; }
+    var best = null;
+    var bestScore = 0;
     for (var i = 0; i < nodes.length; i += 1) {
       var el = nodes[i];
       if (el.closest && el.closest(".dshc-overlay")) continue;
-      var text = String(el.textContent || "").replace(/\s+/g, " ").trim();
+      var text = squash(el.textContent || "").slice(0, 400);
       if (text.length < 2) continue;
       for (var j = 0; j < list.length; j += 1) {
-        var title = String(list[j].title || "").replace(/\s+/g, " ").trim();
+        var title = squash(list[j].title || "");
         if (title.length < 2) continue;
-        var probe = title.slice(0, 12);
-        if (text.indexOf(probe) >= 0) return list[j];
+        var probe = title.slice(0, 24);
+        var at = text.indexOf(probe.slice(0, 12));
+        if (at < 0) continue;
+        // 匹配到的标题片段越长越好，位置越靠前越好
+        var score = probe.length * 10 - at;
+        if (score > bestScore) { bestScore = score; best = list[j]; }
       }
     }
-    return null;
+    return best;
   }
 
   var sessionCache = { at: 0, list: [] };
@@ -435,12 +443,12 @@
     for (var i = 0; i < nodes.length; i += 1) {
       var el = nodes[i];
       if (!hasSize(el)) continue;
-      var nested = false;
-      for (var j = 0; j < out.length; j += 1) {
-        if (out[j].contains(el)) { nested = true; break; }
-      }
-      if (nested) continue;
-      out = out.filter(function (item) { return !el.contains(item); });
+      // querySelectorAll 是文档序：祖先一定排在子孙前面。
+      // 所以只要「我的某个祖先行已经被收集」就说明我是嵌套项，直接跳过。
+      // 旧实现用 out[j].contains(el) 加 filter 双向去重，1000 行时每次要几十万次 DOM 调用。
+      var parent = el.parentElement;
+      var owner = parent && parent.closest ? parent.closest(ROW_SELECTOR) : null;
+      if (owner && box.contains(owner)) continue;
       out.push(el);
     }
     return out;
@@ -594,8 +602,20 @@
       if (part.length < 2) continue;
       chunks.push(part.toLowerCase());
     }
-    chunks.sort(function (x, y) { return y.length - x.length; });
-    return chunks.slice(0, 3);
+    // 中文没有空格分隔符，一整句会变成一个巨块，而渲染后的文本几乎不可能整句相等。
+    // 给长块补几片窗口，兜底匹配才有机会命中。
+    var expanded = [];
+    for (var c = 0; c < chunks.length; c += 1) {
+      var chunk = chunks[c];
+      expanded.push(chunk);
+      if (chunk.length > 16) {
+        expanded.push(chunk.slice(0, 12));
+        expanded.push(chunk.slice(Math.floor((chunk.length - 12) / 2), Math.floor((chunk.length - 12) / 2) + 12));
+        expanded.push(chunk.slice(chunk.length - 12));
+      }
+    }
+    expanded.sort(function (x, y) { return y.length - x.length; });
+    return expanded.slice(0, 6);
   }
 
   /** DSH 自己的滚动容器就带这个标记，别再从任意祖先去猜 overflow。 */
@@ -605,21 +625,6 @@
       if (el) return el;
     } catch (err) { /* ignore */ }
     return null;
-  }
-
-  function scrollableAncestor(el) {
-    var direct = conversationScroller();
-    if (direct) return direct;
-    var cur = el;
-    while (cur && cur !== document.body) {
-      var style = null;
-      try { style = window.getComputedStyle(cur); } catch (err) { style = null; }
-      if (style && (style.overflowY === "auto" || style.overflowY === "scroll") && cur.scrollHeight > cur.clientHeight + 40) {
-        return cur;
-      }
-      cur = cur.parentElement;
-    }
-    return document.scrollingElement || document.documentElement;
   }
 
   // 连按 Alt+↑↓ 会并发起多次跳转，翻页循环最长 60 轮，两个任务会互相抢滚动位置。
@@ -647,12 +652,15 @@
     }
 
     // 2) 往旧的方向翻页，每翻一次只检查新增出来的那批旧行
+    // 针孔压扁后不足 8 字符（例如整句都是符号、或消息极短）：
+    // 整行比对不可能命中，翻 80 轮页纯属浪费，直接走词块兜底。
+    var canPage = key.length >= 8;
     var port = findScrollport() || scroller;
     var content = null;
     try { content = document.querySelector("[data-conversation-content]") || port; } catch (err) { content = port; }
     var stall = 0;
     var paged = 0;
-    for (var round = 0; round < 80 && stall < 2; round += 1) {
+    for (var round = 0; canPage && round < 80 && stall < 2; round += 1) {
       if (myToken !== jumpToken) { beacon("jump-aborted", { ordinal: hit.ordinal, round: round }); return false; }
 
       var pivot = topRows()[0] || null;
@@ -914,13 +922,6 @@
     return new Promise(function (resolve) { setTimeout(resolve, ms); });
   }
 
-  function setInputValue(el, value) {
-    var proto = el.tagName === 'TEXTAREA' ? window.HTMLTextAreaElement.prototype : window.HTMLInputElement.prototype;
-    var setter = Object.getOwnPropertyDescriptor(proto, 'value').set;
-    setter.call(el, value);
-    el.dispatchEvent(new Event('input', { bubbles: true }));
-  }
-
   window.__ModuleLoader__.load({
     id: 'dsh-command',
     factory: function (require) {
@@ -1157,6 +1158,7 @@
 
           if (e.altKey && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
             e.preventDefault();
+            if (!items.length) return;
             var step = e.key === "ArrowDown" ? 1 : -1;
             var nextIndex = active + step;
             if (nextIndex < 0) nextIndex = items.length - 1;

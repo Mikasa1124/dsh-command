@@ -388,5 +388,36 @@ check('client.js 面板开着时不画黄框（否则压在半透明遮罩上）
   return true;
 });
 
+check('client.js 行去重不再嵌套扫 contains（O(n²) → O(n×深度)）', () => {
+  if (!client.includes('var owner = parent && parent.closest ? parent.closest(ROW_SELECTOR) : null;')) return '缺 closest 去重';
+  if (!client.includes('if (owner && box.contains(owner)) continue;')) return '缺祖先行跳过';
+  return true;
+});
+
+check('client.js 长词块会切片（中文没有空格分隔）', () => {
+  return client.includes('expanded.push(chunk.slice(0, 12))') ? true : '缺切片';
+});
+
+check('client.js 会话判定改为打分取最优', () => {
+  if (!client.includes('var bestScore = 0;')) return '缺打分';
+  if (!client.includes('probe.length * 10 - at')) return '缺评分公式';
+  return true;
+});
+
+check('client.js 针孔过短时不空翻页', () => {
+  return client.includes('var canPage = key.length >= 8;') ? true : '缺 canPage 判断';
+});
+
+check('client.js Alt+↑↓ 在空列表时不改 active', () => {
+  return client.includes('if (!items.length) return;') ? true : '缺空列表保护';
+});
+
+check('core.matchRange 能处理空白差异（拿真实偏移）', () => {
+  const r = matchRange('插件  路线', '这里讲插件  路线图');
+  if (!r) return '返回 null';
+  const got = '这里讲插件  路线图'.slice(r.start, r.end);
+  return got === '插件  路线' ? true : '偏移错了: ' + got;
+});
+
 console.log('\n' + (failures.length ? '失败 ' + failures.length + ' 项：\n  ' + failures.join('\n  ') : '全部通过 (' + pass + ' 项)'));
 process.exit(failures.length ? 1 : 0);

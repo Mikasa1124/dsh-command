@@ -116,6 +116,9 @@ node build.cjs      # core.js 内联进模板，产出 client.js，带语法检�
 node selftest.mjs   # 54 项断言：匹配器、宿主解码、符号完整性（防 ReferenceError）
 node sync.cjs       # 同步到 profile，打印 sha1；检测到应用在跑会警告「必须重启」
 node probe-load.cjs client.js   # 离线假浏览器里跑一遍注册 + factory + apply
+node probe-core.mjs             # 匹配器边界：中文子序列、别名、乱码、超长、空白偏移
+node probe-index.mjs            # 索引行为：追加写入不重建、文件变小才重建、LRU 上限
+node probe-perf.mjs             # 实测：真实会话建索引耗时 / 缓存后查询耗时
 node rollback.cjs   # 出问题回滚到已知可启动的提交
 ```
 
