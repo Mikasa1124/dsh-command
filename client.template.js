@@ -168,34 +168,64 @@
       });
   }
 
-  // ===== 历史消息：搜索 + 跳转 =====
-  var SEARCH_API = 'api/dsh-command.search';
-  var lastSearch = { q: '', at: 0 };
+  // ===== 当前会话内查找（纯 DOM，不碰宿主） =====
+  // 只搜当前会话，因为跨会话的命中跳不过去——搜出来只是噪音。
+  // 命中的节点引用直接留着，回车就拿它 scrollIntoView，比再找一遍准。
 
-  function searchMessages(query) {
-    var q = String(query || '').trim();
-    if (q.length < 2) return Promise.resolve([]);
-    return fetch(SEARCH_API + '?q=' + encodeURIComponent(q) + '&limit=40', { headers: { accept: 'application/json' } })
-      .then(function (res) { return res.json(); })
-      .then(function (data) {
-        var hits = (data && data.hits) || [];
-        window.__dshCommandSearchMeta = { total: data.total || 0, pending: data.pending || 0, ms: data.ms || 0 };
-        return hits.map(function (hit, i) {
-          return {
-            id: 'msg-' + i + '-' + hit.sessionId.slice(0, 6),
-            kind: 'message',
-            label: hit.snippet,
-            detail: (hit.role === 'user' ? '你' : '助手') + ' · ' + (hit.title || '').slice(0, 26) + ' · ' + relativeTime(hit.time),
-            hit: hit,
-          };
-        });
-      })
-      .catch(function (err) {
-        record('search: ' + ((err && err.message) || err));
-        return [];
-      });
+  function skipNode(el) {
+    if (!el) return true;
+    if (el.closest && el.closest(".dshc-overlay")) return true;
+    if (el.closest && el.closest("nav,aside,[role=navigation]")) return true;
+    if (el.closest && el.closest("button,a[href],select,label")) return true;
+    return false;
   }
 
+  function makeSnippetClient(text, at, len) {
+    var pad = 30;
+    var flat = String(text || "").replace(/\s+/g, " ");
+    var start = Math.max(0, at - pad);
+    var end = Math.min(flat.length, at + len + pad);
+    return (start > 0 ? "…" : "") + flat.slice(start, end) + (end < flat.length ? "…" : "");
+  }
+
+  function domSearch(query, limit) {
+    var q = String(query || "").trim().toLowerCase();
+    if (q.length < 2) return [];
+    var max = limit || 30;
+    var rows = [];
+    var seen = [];
+    var walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, null);
+    var node;
+    while ((node = walker.nextNode()) && rows.length < max) {
+      var text = node.nodeValue || "";
+      if (text.length < 6) continue;
+      var lower = text.toLowerCase();
+      var at = lower.indexOf(q);
+      if (at < 0) continue;
+      var el = node.parentElement;
+      if (skipNode(el)) continue;
+      if (seen.indexOf(el) >= 0) continue;
+      seen.push(el);
+      var role = "原文";
+      try {
+        var block = el.closest("[data-message-id],[data-role],[class*=message]");
+        if (block) {
+          var who = (block.getAttribute("data-role") || block.className || "").toLowerCase();
+          if (who.indexOf("user") >= 0 || who.indexOf("human") >= 0) role = "你";
+          else if (who.indexOf("assistant") >= 0 || who.indexOf("bot") >= 0) role = "助手";
+        }
+      } catch (err) { /* ignore */ }
+      rows.push({
+        id: "dom-" + rows.length,
+        kind: "message",
+        label: makeSnippetClient(text, at, q.length),
+        detail: role + " · 本会话",
+        node: el,
+        needle: String(text).slice(Math.max(0, at - 12), at + q.length + 12).trim(),
+      });
+    }
+    return rows;
+  }
   function sleep(ms) {
     return new Promise(function (resolve) { setTimeout(resolve, ms); });
   }
@@ -205,85 +235,6 @@
     var setter = Object.getOwnPropertyDescriptor(proto, 'value').set;
     setter.call(el, value);
     el.dispatchEvent(new Event('input', { bubbles: true }));
-  }
-
-  function findSessionSearchInput() {
-    var inputs = document.querySelectorAll('input');
-    for (var i = 0; i < inputs.length; i += 1) {
-      var ph = String(inputs[i].placeholder || inputs[i].getAttribute('aria-label') || '');
-      if (/搜索会话|会话名称|search session|search chat/i.test(ph)) return inputs[i];
-    }
-    return null;
-  }
-
-  /** 在侧栏结果里按标题点开那条会话。 */
-  function clickSessionByTitle(title) {
-    var needle = String(title || '').slice(0, 14).trim();
-    if (!needle) return false;
-    var all = document.querySelectorAll('a,button,[role="button"],[role="option"],li');
-    var best = null;
-    for (var i = 0; i < all.length; i += 1) {
-      var el = all[i];
-      if (el.closest('.dshc-overlay')) continue;
-      var text = String(el.textContent || '');
-      if (text.indexOf(needle) < 0) continue;
-      if (!best || text.length < String(best.textContent || '').length) best = el;
-    }
-    if (!best) return false;
-    best.click();
-    return true;
-  }
-
-  /** 在已渲染的对话里找到那句话，滚到中间并闪一下。 */
-  function highlightNeedle(needle) {
-    var target = String(needle || '').replace(/^…|…$/g, '').trim();
-    if (target.length < 4) return false;
-    var walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, null);
-    var node;
-    while ((node = walker.nextNode())) {
-      var text = node.nodeValue || '';
-      if (text.length < 4) continue;
-      if (text.indexOf(target) < 0) continue;
-      var el = node.parentElement;
-      if (!el || el.closest('.dshc-overlay')) continue;
-      try { el.scrollIntoView({ block: 'center' }); } catch (err) { /* ignore */ }
-      var prev = el.style.backgroundColor;
-      el.style.transition = 'background-color .3s';
-      el.style.backgroundColor = 'rgba(255,214,102,.38)';
-      setTimeout(function () { el.style.backgroundColor = prev; }, 2400);
-      return true;
-    }
-    return false;
-  }
-
-  /** 跳转主流程：开搜索框 → 输入会话标题 → 点开结果 → 定位到那句话。 */
-  function jumpToMessage(hit) {
-    return sleep(60)
-      .then(function () {
-        var input = findSessionSearchInput();
-        if (!input) {
-          // 平台的搜索框没开：用合成热键把它叫出来（Ctrl+K 是平台的绑定）
-          window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', code: 'KeyK', ctrlKey: true, bubbles: true }));
-          return sleep(180).then(findSessionSearchInput);
-        }
-        return input;
-      })
-      .then(function (input) {
-        if (!input) return { ok: false, note: '没找到平台的会话搜索框，已复制那句话' };
-        setInputValue(input, String(hit.title || '').slice(0, 30));
-        return sleep(260).then(function () {
-          var clicked = clickSessionByTitle(hit.title);
-          if (!clicked) return { ok: false, note: '搜索里没点开这条会话，已复制那句话' };
-          return sleep(520).then(function () {
-            var lit = highlightNeedle(hit.snippet);
-            return { ok: true, note: lit ? '已跳转并定位到那句话' : '已跳转到该会话（那条消息可能还没渲染出来）' };
-          });
-        });
-      })
-      .catch(function (err) {
-        record('jump: ' + ((err && err.message) || err));
-        return { ok: false, note: '跳转失败，已复制那句话' };
-      });
   }
 
   window.__ModuleLoader__.load({
@@ -357,7 +308,7 @@
         var [messages, setMessages] = useState([]);
         var [searchMeta, setSearchMeta] = useState(null);
 
-        // 消息全文搜索：防抖 180ms，只有 ≥2 个字才发请求
+        // 当前会话内查找：纯 DOM，同步完成，不需要防抖也不需要网络
         useEffect(function () {
           var q = String(query || '').trim();
           if (q.length < 2) {
@@ -365,18 +316,9 @@
             setSearchMeta(null);
             return;
           }
-          var alive = true;
-          var timer = setTimeout(function () {
-            searchMessages(q).then(function (rows) {
-              if (!alive) return;
-              setMessages(rows);
-              setSearchMeta(window.__dshCommandSearchMeta || null);
-            });
-          }, 180);
-          return function () {
-            alive = false;
-            clearTimeout(timer);
-          };
+          var rows = domSearch(q, 30);
+          setMessages(rows);
+          setSearchMeta({ total: rows.length });
         }, [query]);
 
         var items = useMemo(function () {
@@ -469,12 +411,20 @@
             return;
           }
           if (item.kind === 'message') {
-            var hit = item.hit || {};
+            var el = item.node;
             close();
-            jumpToMessage(hit).then(function (res) {
-              if (!res.ok) copyText(hit.snippet || '');
-              pushToast(res.note);
-            });
+            if (!el || !el.isConnected) {
+              pushToast('那句话已经不在页面上了，再搜一次');
+              return;
+            }
+            try {
+              el.scrollIntoView({ block: 'center' });
+            } catch (err) { /* ignore */ }
+            var prev = el.style.backgroundColor;
+            el.style.transition = 'background-color .3s';
+            el.style.backgroundColor = 'rgba(255,214,102,.38)';
+            setTimeout(function () { el.style.backgroundColor = prev; }, 2400);
+            pushToast('已定位到那句话');
             return;
           }
           if (item.kind === 'command') {
@@ -545,7 +495,7 @@
               ref: inputRef,
               className: 'dshc-input',
               value: query,
-              placeholder: '搜会话 / 搜历史原文 / 跑命令⋯  ↑↓ 选择，Enter 执行，Ctrl+Enter 导出会话',
+              placeholder: '搜本会话原文 / 会话 / 命令⋯  ↑↓ 选择，Enter 执行，Ctrl+Enter 导出会话',
               spellCheck: false,
               autoComplete: 'off',
               onChange: function (e) { setQuery(e.target.value); },
@@ -572,7 +522,7 @@
               h('span', null, 'Enter 执行'),
               h('span', null, 'Ctrl+Enter 导出会话'),
               searchMeta && searchMeta.total
-                ? h('span', null, '正文命中 ' + searchMeta.total + (searchMeta.pending ? '（索引中）' : ''))
+                ? h('span', null, '本会话命中 ' + searchMeta.total)
                 : null,
               h('span', null, sessions.length + ' 个会话')))),
           toast ? h('div', { className: 'dshc-toast' }, toast) : null);

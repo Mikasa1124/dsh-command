@@ -180,10 +180,17 @@ check('makeSnippet 折叠换行成单行', () => {
   const snip = makeSnippet('第一行\n\n第二行 命中', 9, 2, 20);
   return snip.includes('\n') ? '没折叠换行' : true;
 });
-check('client.js 有消息搜索与跳转的实现', () => {
-  const need = ['api/dsh-command.search', 'function jumpToMessage', 'function highlightNeedle', 'function findSessionSearchInput'];
+check('client.js 只搜当前会话（纯 DOM，不请求服务端）', () => {
+  const need = ['function domSearch', 'createTreeWalker', 'scrollIntoView'];
   const miss = need.filter((k) => !client.includes(k));
-  return miss.length === 0 ? true : '缺 ' + miss.join(', ');
+  if (miss.length) return '缺 ' + miss.join(', ');
+  if (!/kind:\s*["']message["']/.test(client)) return '结果条目没有标记为 message 类别';
+  return true;
+});
+check('client.js 不再跨会话搜索消息', () => {
+  const bad = ['dsh-command.search', 'jumpToMessage', 'findSessionSearchInput'];
+  const still = bad.filter((k) => client.includes(k));
+  return still.length === 0 ? true : '还留着 ' + still.join(', ');
 });
 check('index.js 注册搜索路由', () => (host.includes('/api/dsh-command.search') ? true : '缺 search 路由'));
 check('index.js 的索引按字节增量推进（有 nextByte 游标）', () => {
