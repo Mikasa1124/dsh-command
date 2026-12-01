@@ -419,5 +419,24 @@ check('core.matchRange 能处理空白差异（拿真实偏移）', () => {
   return got === '插件  路线' ? true : '偏移错了: ' + got;
 });
 
+check('client.js 滚动改为分步推进（大步赋值会被平台钳回）', () => {
+  if (!client.includes('while (steps < 260)')) return '缺分步循环';
+  if (!client.includes('Math.max(-1200, Math.min(1200, delta))')) return '缺单步上限';
+  if (!client.includes('if (port.scrollTop === before) {')) return '缺写不动的判定';
+  if (!client.includes('wheelScroll(port, step);')) return '缺 wheel 兜底';
+  return true;
+});
+
+check('client.js 按序号定位（折叠消息文本比对必失手）', () => {
+  if (!client.includes('function rowByOrdinal')) return '缺 rowByOrdinal';
+  if (!client.includes('Math.abs(list.length - total) > 2')) return '缺行数一致性门槛';
+  if (!client.includes('via: "ordinal-rows"')) return '缺序号命中日志';
+  return true;
+});
+
+check('client.js reveal 日志带 contentPos/steps（能直接算出该滚到哪）', () => {
+  return client.includes('contentPos: how.contentPos == null ? -1 : how.contentPos') ? true : '缺诊断字段';
+});
+
 console.log('\n' + (failures.length ? '失败 ' + failures.length + ' 项：\n  ' + failures.join('\n  ') : '全部通过 (' + pass + ' 项)'));
 process.exit(failures.length ? 1 : 0);

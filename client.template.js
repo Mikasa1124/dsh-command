@@ -467,6 +467,17 @@
     return text;
   }
 
+  /** 按序号取行：页面行数与宿主总条数一致时，序号就是最可靠的定位依据。
+   *  折叠渲染的消息（思考、工具调用摘要）textContent 里没有原文，文本比对一定会失手。 */
+  function rowByOrdinal(ordinal, total, rows) {
+    var list = rows || topRows();
+    if (!total || !ordinal) return null;
+    // 允许 2 条偏差：宿主统计与实际渲染的一条边界差异
+    if (Math.abs(list.length - total) > 2) return null;
+    if (ordinal < 1 || ordinal > list.length) return null;
+    return list[ordinal - 1];
+  }
+
   /** 整行比对：key 是压扁后的长前缀，只有整条消息都包含它才算命中。 */
   function matchRowByKey(key, only) {
     if (!key || key.length < 8) return null;
@@ -636,8 +647,17 @@
     var key = squash(hit.needle).slice(0, 120);
     var scroller = conversationScroller();
 
-    // 1) 整行比对：先看已渲染的行里有没有这条消息（不依赖滚动位置）
-    var row = matchRowByKey(key);
+    // 1) 先按序号：页面行数 == 总条数时，rows[ordinal-1] 就是它
+    var row = rowByOrdinal(hit.ordinal, hit.total);
+    if (row) {
+      try { row.setAttribute("data-dshc-label", "第 " + hit.ordinal + " 条"); } catch (err) { /* ignore */ }
+      await revealEl(row, toastFn, quiet);
+      beacon("jump-hit", { via: "ordinal-rows", ordinal: hit.ordinal, total: hit.total, rows: topRows().length });
+      return true;
+    }
+
+    // 2) 整行比对：已渲染的行里有没有这条消息（不依赖滚动位置）
+    row = matchRowByKey(key);
     if (row) {
       try { row.setAttribute("data-dshc-label", "第 " + hit.ordinal + " 条"); } catch (err) { /* ignore */ }
       await revealEl(row, toastFn, quiet);
@@ -678,11 +698,11 @@
 
       var rowsNow = topRows();
       var fresh = rowsBefore(rowsNow, pivot);
-      row = matchRowByKey(key, fresh) || matchRowByKey(key, rowsNow);
+      row = rowByOrdinal(hit.ordinal, hit.total, rowsNow) || matchRowByKey(key, fresh) || matchRowByKey(key, rowsNow);
       if (row) {
         try { row.setAttribute("data-dshc-label", "第 " + hit.ordinal + " 条"); } catch (err) { /* ignore */ }
         await revealEl(row, toastFn, quiet);
-        beacon("jump-hit", { via: "row-paged", ordinal: hit.ordinal, rounds: paged, rows: rowsNow.length, grew: port.scrollHeight > growMark });
+        beacon("jump-hit", { via: "row-paged", ordinal: hit.ordinal, rounds: paged, rows: rowsNow.length, total: hit.total, grew: port.scrollHeight > growMark });
         return true;
       }
       if (port.scrollHeight === growMark) stall += 1; else stall = 0;
@@ -783,52 +803,68 @@
     }
   }
 
-  /** 把元素滚到视口中间；返回实际用的手段，便于验证。 */
+  /** 把元素滚到视口中间；返回实际用的手段，便于验证。
+   *  教训：一次性把 scrollTop 设到几万像素外，平台会把它钳回原处（虚拟列表在 scroll 事件里纠正）。
+   *  小幅移动才被接受，所以这里分步推进，每步都重新测量。 */
   async function scrollElementIntoView(el) {
     var viewport = window.innerHeight || 900;
-    var inView = function () {
+    function inView() {
       var r = el.getBoundingClientRect();
       return r.top > 8 && r.bottom < viewport - 8;
+    }
+    function contentPos() {
+      var port = findScrollport();
+      return port ? Math.round(el.getBoundingClientRect().top + port.scrollTop) : -1;
+    }
+
+    if (inView()) return { method: "already-visible", top: Math.round(el.getBoundingClientRect().top), steps: 0 };
+
+    // 第一手：浏览器自己找滚动祖先，近距离时最省事
+    try { el.scrollIntoView({ block: "center" }); } catch (err) { /* ignore */ }
+    await sleep(100);
+    if (inView()) return { method: "scrollIntoView", top: Math.round(el.getBoundingClientRect().top), steps: 0 };
+
+    var port = findScrollport() || conversationScroller();
+    if (!port) return { method: "no-port", top: Math.round(el.getBoundingClientRect().top), steps: 0 };
+
+    var steps = 0;
+    var movedBy = 0;
+    var usedWheel = false;
+    while (steps < 260) {
+      var rect = el.getBoundingClientRect();
+      if (rect.top > 8 && rect.bottom < viewport - 8) {
+        return { method: usedWheel ? "stepped-wheel" : "stepped", top: Math.round(rect.top), steps: steps, contentPos: contentPos() };
+      }
+      var delta = rect.top - viewport / 2;
+      var step = Math.max(-1200, Math.min(1200, delta));
+      var before = port.scrollTop;
+      port.scrollTop = before + step;
+      if (port.scrollTop === before) {
+        // 写不动 → 交给应用自己的 wheel 处理逻辑
+        wheelScroll(port, step);
+        usedWheel = true;
+        await sleep(36);
+        if (port.scrollTop === before) {
+          // 两种手段都推不动，别再空转
+          break;
+        }
+      } else {
+        movedBy += 1;
+      }
+      await sleep(12);
+      steps += 1;
+    }
+
+    // 最后再赌一次浏览器原生滚动（分页刚插内容、布局还在动时偶尔有用）
+    try { el.scrollIntoView({ block: "center" }); } catch (err) { /* ignore */ }
+    await sleep(160);
+    return {
+      method: inView() ? "scrollIntoView-retry" : (movedBy ? "stepped-partial" : "failed"),
+      top: Math.round(el.getBoundingClientRect().top),
+      steps: steps,
+      moved: movedBy,
+      contentPos: contentPos(),
     };
-
-    if (inView()) return { method: "already-visible", top: Math.round(el.getBoundingClientRect().top) };
-
-    // 手段 1：scrollIntoView —— 实测有效（skip 掉外层不可滚的壳，浏览器自己找滚动祖先）
-    try { el.scrollIntoView({ block: "center" }); } catch (err) { /* ignore */ }
-    await sleep(120);
-    if (inView()) return { method: "scrollIntoView", top: Math.round(el.getBoundingClientRect().top) };
-
-    // 手段 2：写 scrollTop（先确认真的是滚动层）
-    var port = findScrollport();
-    if (port) {
-      for (var attempt = 0; attempt < 4; attempt += 1) {
-        var rect = el.getBoundingClientRect();
-        if (rect.top > 8 && rect.bottom < viewport - 8) {
-          return { method: "scrollTop", top: Math.round(rect.top) };
-        }
-        port.scrollTop = Math.max(0, port.scrollTop + (rect.top - viewport / 2));
-        await sleep(90);
-      }
-      if (inView()) return { method: "scrollTop", top: Math.round(el.getBoundingClientRect().top) };
-    }
-
-    // 手段 3：合成 wheel（应用里有 wheel → scrollport.scrollBy）
-    var wheelTarget = port || conversationScroller();
-    if (wheelTarget) {
-      for (var w = 0; w < 6; w += 1) {
-        var r2 = el.getBoundingClientRect();
-        if (r2.top > 8 && r2.bottom < viewport - 8) {
-          return { method: "wheel", top: Math.round(r2.top) };
-        }
-        wheelScroll(wheelTarget, r2.top - viewport / 2);
-        await sleep(140);
-      }
-    }
-
-    // 手段 4：再 scrollIntoView 一次（分页刚插内容时布局可能还在动）
-    try { el.scrollIntoView({ block: "center" }); } catch (err) { /* ignore */ }
-    await sleep(200);
-    return { method: inView() ? "scrollIntoView-retry" : "failed", top: Math.round(el.getBoundingClientRect().top) };
   }
 
   // 滚到某个元素，并在它上面画一个独立浮层标记。
@@ -901,6 +937,8 @@
     beacon("reveal", {
       ok: !!painted,
       method: how.method,
+      steps: how.steps == null ? -1 : how.steps,
+      contentPos: how.contentPos == null ? -1 : how.contentPos,
       overlayGone: overlayGone,
       top: Math.round(rect.top),
       height: Math.round(rect.height),
