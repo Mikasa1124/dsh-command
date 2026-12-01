@@ -806,7 +806,7 @@
           opts = opts || {};
           if (item.kind === 'message') {
             close();
-            revealEl(item.node, pushToast);
+            jumpToHit(item.hit, pushToast);
             return;
           }
           if (item.kind === 'command') {
@@ -838,7 +838,7 @@
             if (nextIndex >= items.length) nextIndex = 0;
             setActive(nextIndex);
             var target = items[nextIndex];
-            if (target && target.kind === 'message') revealEl(target.node, pushToast, true);
+            if (target && target.kind === 'message') jumpToHit(target.hit, pushToast, true);
             return;
           }
           if (e.key === 'ArrowDown') {

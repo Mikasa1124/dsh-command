@@ -9,6 +9,45 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 let pass = 0;
 const failures = [];
 
+// 符号体检：client.js 里调用的函数必须真有定义。
+// 剥掉字符串与注释后再扫，否则 CSS 里的 rgba/min/translateX 全会被误报。
+function stripNoise(source) {
+  return source
+    .replace(/\/\*[\s\S]*?\*\//g, " ")
+    .replace(/(^|[^:])\/\/[^\n]*/g, "$1 ")
+    .replace(/`(?:[^`\\]|\\.)*`/g, "``")
+    .replace(/"(?:[^"\\\n]|\\.)*"/g, "''")
+    .replace(/'(?:[^'\\\\\n]|\\\\.)*'/g, "''");
+}
+
+function undefinedCalls(source) {
+  const code = stripNoise(source);
+  const known = new Set();
+  const add = (name) => { if (name && !known.has(name)) known.add(name); };
+  for (const m of code.matchAll(/(?:function|var|let|const)\s+([A-Za-z_$][\w$]*)/g)) add(m[1]);
+  // 形参与数组解构：[a, setA] = useState(...)
+  for (const m of code.matchAll(/\(\s*([A-Za-z_$][\w$]*)/g)) add(m[1]);
+  for (const m of code.matchAll(/,\s*([A-Za-z_$][\w$]*)\s*(?=[,)=\]])/g)) add(m[1]);
+  // 赋值目标
+  for (const m of code.matchAll(/([A-Za-z_$][\w$]*)\s*=(?![=>])/g)) add(m[1]);
+  const allow = new Set([
+    'Promise', 'Object', 'Array', 'String', 'Number', 'Boolean', 'Math', 'JSON', 'Date', 'RegExp',
+    'Set', 'Map', 'WeakMap', 'WeakSet', 'Error', 'Proxy', 'Symbol', 'BigInt',
+    'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'requestAnimationFrame',
+    'fetch', 'encodeURIComponent', 'decodeURIComponent', 'parseInt', 'parseFloat', 'isNaN',
+    'structuredClone', 'queueMicrotask', 'require', 'console', 'Event', 'CustomEvent', 'MutationObserver',
+    'NodeFilter', 'URL', 'Blob', 'File', 'Image', 'AbortController', 'TextEncoder', 'TextDecoder',
+    'React', 'h', 'if', 'for', 'while', 'switch', 'catch', 'typeof', 'await', 'new', 'return',
+  ]);
+  const missing = new Set();
+  for (const m of code.matchAll(/(^|[^.\w$])([A-Za-z_$][\w$]*)\s*\(/g)) {
+    const name = m[2];
+    if (known.has(name) || allow.has(name)) continue;
+    missing.add(name);
+  }
+  return [...missing].sort();
+}
+
 function check(name, fn) {
   try {
     const result = fn();
@@ -116,6 +155,10 @@ check('同分时保持原始顺序（稳定）', () => {
 
 console.log('\n产物: 契约钉子');
 const client = fs.readFileSync(path.join(here, 'client.js'), 'utf8');
+check('client.js 没有调用未定义的函数（防止一加载就 ReferenceError）', () => {
+  const miss = undefinedCalls(client).filter((n) => !client.includes("window." + n));
+  return miss.length === 0 ? true : '未定义函数: ' + miss.join(', ');
+});
 check('client.js 通过语法解析', () => {
   new Function(client);
   return true;
@@ -220,7 +263,7 @@ check('client.js 空查询按使用频率排序', () => {
 });
 
 check('client.js 命中之间用 Alt+↑↓ 平移且不关面板', () => {
-  const need = ['e.altKey && (e.key', 'revealEl(target.node, pushToast, true)'];
+  const need = ['e.altKey && (e.key', 'jumpToHit(target.hit, pushToast, true)'];
   const miss = need.filter((k) => !client.includes(k));
   return miss.length === 0 ? true : '缺 ' + miss.join(', ');
 });
