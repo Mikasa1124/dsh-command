@@ -1,0 +1,348 @@
+/**
+ * Host half of dsh-command.
+ *
+ * 只做三件事，全部只读本地文件，不碰网络、不碰凭据：
+ * - GET  /api/dsh-command.sessions  列出会话（标题取首条用户消息，带缓存）
+ * - GET  /api/dsh-command.export    把某个会话导成 Markdown
+ * - POST /api/dsh-command.diag      客户端黑匣子（写 ~/.dsh/dsh-command-diag.log）
+ */
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import zlib from 'node:zlib';
+
+export const name = 'dsh-command';
+export const inject = ['connection'];
+
+const SESSIONS_ROUTE = '/api/dsh-command.sessions';
+const EXPORT_ROUTE = '/api/dsh-command.export';
+const DIAG_ROUTE = '/api/dsh-command.diag';
+const ZSTD_MAGIC = [0x28, 0xb5, 0x2f, 0xfd];
+
+// 标题只需要文件开头一点点内容，别把 3MB 的会话整份解压
+const TITLE_SCAN_BYTES = 512 * 1024;
+const TITLE_MAX_CHARS = 90;
+const EXPORT_MAX_FRAMES = 4000;
+
+const titleCache = new Map();
+
+function sessionsRoot() {
+  return path.join(os.homedir(), '.dsh', 'sessions');
+}
+
+function frameStarts(buf, limit) {
+  const starts = [];
+  const end = Math.min(buf.length - 4, limit || buf.length);
+  for (let i = 0; i <= end; i += 1) {
+    if (
+      buf[i] === ZSTD_MAGIC[0] && buf[i + 1] === ZSTD_MAGIC[1]
+      && buf[i + 2] === ZSTD_MAGIC[2] && buf[i + 3] === ZSTD_MAGIC[3]
+    ) starts.push(i);
+  }
+  return starts;
+}
+
+/** 逐帧解压；返回 { text, complete }，遇到没写完的尾帧就停。 */
+function decodeAll(buf, byteLimit) {
+  const starts = frameStarts(buf);
+  const chunks = [];
+  let complete = true;
+  for (let k = 0; k < starts.length; k += 1) {
+    const start = starts[k];
+    const end = k + 1 < starts.length ? starts[k + 1] : buf.length;
+    let text;
+    try {
+      text = zlib.zstdDecompressSync(buf.subarray(start, end)).toString('utf8');
+    } catch {
+      complete = false;
+      break;
+    }
+    chunks.push(text);
+    if (byteLimit && chunks.reduce((n, c) => n + c.length, 0) >= byteLimit) break;
+  }
+  return { text: chunks.join(''), complete };
+}
+
+function firstStringDeep(value, depth) {
+  if (depth > 5 || value == null) return null;
+  if (typeof value === 'string') return value;
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      const s = firstStringDeep(item, depth + 1);
+      if (s) return s;
+    }
+    return null;
+  }
+  if (typeof value === 'object') {
+    for (const key of ['text', 'content', 'prompt', 'message', 'value', 'body']) {
+      if (key in value) {
+        const s = firstStringDeep(value[key], depth + 1);
+        if (s) return s;
+      }
+    }
+    for (const key of Object.keys(value)) {
+      const s = firstStringDeep(value[key], depth + 1);
+      if (s) return s;
+    }
+  }
+  return null;
+}
+
+function cleanTitle(text) {
+  const oneLine = String(text || '')
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!oneLine) return '';
+  return oneLine.length > TITLE_MAX_CHARS ? oneLine.slice(0, TITLE_MAX_CHARS) + '…' : oneLine;
+}
+
+/** 明显不是「人写的话」的开头：附件引用、注入的运行时上下文、系统提示尾巴。 */
+function looksBoilerplate(text) {
+  const t = String(text || '').trim();
+  if (!t) return true;
+  if (/^@\S+$/.test(t)) return true;
+  if (/^</.test(t)) return true; // <system-reminder> / <environment> 这类注入块
+  if (/^Current runtime context/i.test(t)) return true;
+  if (/^This snapshot supersedes/i.test(t)) return true;
+  if (/^\[system\]/i.test(t)) return true;
+  if (/^Time sampled while/i.test(t)) return true;
+  if (/^(Browser time zone|Elapsed since)/i.test(t)) return true;
+  if (/^#{1,6}\s/.test(t)) return true; // Markdown 标题开头的多半是粘贴进去的文档
+  return false;
+}
+
+/**
+ * 从 jsonl 事件流里挑标题：优先「第一条像人话的用户消息」，
+ * 都不像人话时退回最长的一条，再不行用任意事件的文本。
+ */
+function titleFromEvents(text) {
+  const userCandidates = [];
+  let fallback = '';
+  for (const line of text.split('\n')) {
+    if (!line) continue;
+    let evt;
+    try {
+      evt = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    const type = String(evt.type || evt.kind || '');
+    const payload = evt.data || evt.payload || evt;
+    const str = firstStringDeep(payload, 0);
+    if (!str) continue;
+    if (/user|human|prompt/i.test(type)) {
+      const t = cleanTitle(str);
+      if (t) {
+        userCandidates.push(t);
+        if (userCandidates.length >= 8) break;
+      }
+      continue;
+    }
+    if (!fallback) fallback = cleanTitle(str);
+  }
+  const human = userCandidates.find((t) => !looksBoilerplate(t) && t.length >= 4);
+  if (human) return human;
+  if (userCandidates.length) {
+    return userCandidates.reduce((best, cur) => (cur.length > best.length ? cur : best), userCandidates[0]);
+  }
+  return fallback;
+}
+
+/** 会话目录名是路径编码：`--C-Users-lai.zx-Documents-proj--` → `C:/Users/lai.zx/Documents/proj`。 */
+function decodeProject(name) {
+  const trimmed = String(name || '').replace(/^--/, '').replace(/--$/, '');
+  const drive = /^([A-Za-z])-(.*)$/.exec(trimmed);
+  if (drive) return drive[1] + ':/' + drive[2].replace(/-/g, '/');
+  return trimmed.replace(/-/g, '/');
+}
+
+function sessionTitle(file, stat) {
+  const hit = titleCache.get(file);
+  if (hit && hit.size === stat.size && hit.mtimeMs === stat.mtimeMs) return hit.title;
+
+  let title = '';
+  try {
+    const buf = fs.readFileSync(file);
+    const head = buf.length > TITLE_SCAN_BYTES ? buf.subarray(0, TITLE_SCAN_BYTES) : buf;
+    const { text } = decodeAll(head, TITLE_SCAN_BYTES);
+    title = titleFromEvents(text) || '（空会话）';
+  } catch {
+    title = '（读不出来）';
+  }
+  titleCache.set(file, { size: stat.size, mtimeMs: stat.mtimeMs, title });
+  return title;
+}
+
+function listSessions() {
+  const root = sessionsRoot();
+  const out = [];
+  let projects = [];
+  try {
+    projects = fs.readdirSync(root, { withFileTypes: true }).filter((e) => e.isDirectory());
+  } catch {
+    return out;
+  }
+  for (const project of projects) {
+    const projectDir = path.join(root, project.name);
+    let sessions = [];
+    try {
+      sessions = fs.readdirSync(projectDir, { withFileTypes: true }).filter((e) => e.isDirectory());
+    } catch {
+      continue;
+    }
+    for (const session of sessions) {
+      const file = path.join(projectDir, session.name, 'session.v4.jsonl.zstd');
+      let stat;
+      try {
+        stat = fs.statSync(file);
+      } catch {
+        continue;
+      }
+      out.push({
+        id: session.name,
+        project: decodeProject(project.name),
+        title: sessionTitle(file, stat),
+        updatedAt: stat.mtimeMs,
+        bytes: stat.size,
+      });
+    }
+  }
+  out.sort((a, b) => b.updatedAt - a.updatedAt);
+  return out;
+}
+
+/** 会话 → Markdown。只保留对话正文，工具调用一律略过。 */
+function exportMarkdown(id) {
+  const safeId = String(id || '').replace(/[^A-Za-z0-9._-]/g, '');
+  if (!safeId) throw new Error('bad session id');
+  const root = sessionsRoot();
+  let file = null;
+  let project = '';
+  for (const p of fs.readdirSync(root, { withFileTypes: true }).filter((e) => e.isDirectory())) {
+    const candidate = path.join(root, p.name, safeId, 'session.v4.jsonl.zstd');
+    if (fs.existsSync(candidate)) {
+      file = candidate;
+      project = p.name;
+      break;
+    }
+  }
+  if (!file) throw new Error('session not found');
+
+  const buf = fs.readFileSync(file);
+  const { text } = decodeAll(buf);
+  const lines = ['# 会话导出', '', `- 会话 ID：\`${safeId}\``, `- 工作区：\`${project}\``, ''];
+  let turns = 0;
+  for (const line of text.split('\n')) {
+    if (!line) continue;
+    let evt;
+    try {
+      evt = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    const type = String(evt.type || evt.kind || '');
+    const payload = evt.data || evt.payload || evt;
+    const body = firstStringDeep(payload, 0);
+    if (!body) continue;
+    if (/user|human|prompt/i.test(type)) {
+      lines.push('## 你', '', body.trim(), '');
+      turns += 1;
+    } else if (/assistant/i.test(type)) {
+      lines.push('## 助手', '', body.trim(), '');
+      turns += 1;
+    }
+    if (turns > EXPORT_MAX_FRAMES) break;
+  }
+  if (turns === 0) lines.push('（没有解析出对话正文）');
+  return { markdown: lines.join('\n'), id: safeId, project };
+}
+
+function jsonResponse(body, status) {
+  return new Response(JSON.stringify(body), {
+    status: status || 200,
+    headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' },
+  });
+}
+
+function diagLog(entry) {
+  try {
+    const dir = path.join(os.homedir(), '.dsh');
+    fs.mkdirSync(dir, { recursive: true });
+    let line = JSON.stringify(Object.assign({ at: new Date().toISOString() }, entry));
+    if (line.length > 4000) line = line.slice(0, 4000) + '…';
+    fs.appendFileSync(path.join(dir, 'dsh-command-diag.log'), line + '\n');
+  } catch {
+    /* 诊断日志永远不许影响主流程 */
+  }
+}
+
+/**
+ * 给离线自测用：apply() 之外把两个纯读函数暴露出来，
+ * 这样不启动 DSH 也能验证「能不能从真实会话里读出标题」。
+ */
+export const __test = { listSessions, exportMarkdown, titleFromEvents };
+
+export function apply(ctx) {  diagLog({ ev: 'host-apply', pid: process.pid });
+  try {
+    const connection = Reflect.get(ctx, 'connection');
+    if (!connection || !connection.fetch || typeof connection.fetch.register !== 'function') {
+      diagLog({ ev: 'host-skip', why: 'no connection service' });
+      return;
+    }
+
+    connection.fetch.register({
+      path: SESSIONS_ROUTE,
+      methods: ['GET'],
+      requestBody: 'buffered',
+      fetch: async () => {
+        try {
+          const sessions = listSessions();
+          return jsonResponse({ sessions, scannedAt: Date.now(), count: sessions.length });
+        } catch (err) {
+          return jsonResponse({ error: String((err && err.message) || err) }, 500);
+        }
+      },
+    });
+
+    connection.fetch.register({
+      path: EXPORT_ROUTE,
+      methods: ['GET'],
+      requestBody: 'buffered',
+      fetch: async (request) => {
+        try {
+          const url = new URL(request.url, 'http://localhost');
+          const { markdown, id } = exportMarkdown(url.searchParams.get('id'));
+          return new Response(markdown, {
+            headers: {
+              'content-type': 'text/markdown; charset=utf-8',
+              'content-disposition': `attachment; filename="${id}.md"`,
+              'cache-control': 'no-store',
+            },
+          });
+        } catch (err) {
+          return jsonResponse({ error: String((err && err.message) || err) }, 404);
+        }
+      },
+    });
+
+    connection.fetch.register({
+      path: DIAG_ROUTE,
+      methods: ['POST'],
+      requestBody: 'buffered',
+      fetch: async (request) => {
+        try {
+          diagLog(await request.json());
+        } catch (err) {
+          diagLog({ ev: 'diag-bad-json', err: String((err && err.message) || err) });
+        }
+        return jsonResponse({ ok: true });
+      },
+    });
+
+    diagLog({ ev: 'host-routes-ready' });
+  } catch (err) {
+    console.warn('[dsh-command] host apply failed:', err);
+    diagLog({ ev: 'host-apply-error', err: String((err && err.message) || err) });
+  }
+}

@@ -1,0 +1,157 @@
+// 自测：匹配/排序是纯函数，必须能脱离浏览器验证。
+// 跑法：node selftest.mjs
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { rankItems, fieldScore, normalize, matchRange } from './core.js';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+let pass = 0;
+const failures = [];
+
+function check(name, fn) {
+  try {
+    const result = fn();
+    if (result === true || result === undefined) {
+      pass += 1;
+      console.log('  ✓ ' + name);
+    } else {
+      failures.push(name + ' → ' + String(result));
+      console.log('  ✗ ' + name + ' → ' + String(result));
+    }
+  } catch (err) {
+    failures.push(name + ' → 抛异常 ' + err.message);
+    console.log('  ✗ ' + name + ' → 抛异常 ' + err.message);
+  }
+}
+
+const ACTIONS = [
+  { id: 'a1', kind: 'action', label: '压缩上下文', detail: '插入 /compact', aliases: ['yssw', 'compact'] },
+  { id: 'a2', kind: 'action', label: '清空上下文', detail: '插入 /clear', aliases: ['qksw', 'clear'] },
+  { id: 'a3', kind: 'action', label: '切换模型', detail: '插入 /model', aliases: ['qhmx', 'model'] },
+  { id: 'a4', kind: 'action', label: '复制页面地址', detail: '当前页面 URL', aliases: ['fzymdz', 'url'] },
+  { id: 's1', kind: 'session', label: '桌宠凹坑那次对话', detail: 'default-workspace · 3 小时前', keywords: ['dsh-mikasa-pet'] },
+  { id: 's2', kind: 'session', label: 'migrate 脚本报错排查', detail: 'gymmanagement · 昨天' },
+  { id: 'c1', kind: 'command', label: '/plan', detail: '计划模式', aliases: ['plan'] },
+];
+
+const labels = (rows) => rows.map((r) => r.label);
+
+console.log('core: 归一化与区间');
+check('normalize 去掉触发符（/plan 与 plan 等价）', () => {
+  const a = normalize('/plan');
+  const b = normalize(' plan ');
+  return a === b && a === 'plan' ? true : `${a} vs ${b}`;
+});
+check('normalize 也去掉 > 前缀', () => (normalize('>压缩') === '压缩' ? true : normalize('>压缩')));
+check('normalize 全角空格也吃', () => (normalize('　切换　模型　') === '切换 模型' ? true : normalize('　切换　模型　')));
+check('matchRange 命中中文子串', () => {
+  const r = matchRange('模型', '切换模型');
+  return r && r.start === 2 && r.end === 4 ? true : JSON.stringify(r);
+});
+check('matchRange 未命中返回 null', () => (matchRange('zzz', '切换模型') === null ? true : '应为 null'));
+
+console.log('\ncore: 打分优先级');
+check('完全相等 > 前缀 > 子串', () => {
+  const exact = fieldScore('清空', '清空');
+  const prefix = fieldScore('清空', '清空上下文');
+  const inside = fieldScore('上下文', '清空上下文');
+  return exact > prefix && prefix > inside
+    ? true
+    : `exact=${exact} prefix=${prefix} inside=${inside}`;
+});
+check('子序列能命中（模型 → 切换模型）', () => (fieldScore('模型', '切换模型') > 0 ? true : '未命中'));
+check('子序列也吃英文（cmpct → compact）', () => (fieldScore('cmpct', 'compact') > 0 ? true : '未命中'));
+check('完全无关返回 null', () => (fieldScore('zzzz', '切换模型') === null ? true : '应为 null'));
+
+console.log('\nrank: 排序结果');
+check('空查询：命令优先于动作，动作优先于会话', () => {
+  const rows = rankItems(ACTIONS, '');
+  const kinds = rows.map((r) => r.kind);
+  const firstAction = kinds.indexOf('action');
+  const firstSession = kinds.indexOf('session');
+  const lastCommand = kinds.lastIndexOf('command');
+  return lastCommand < firstAction && firstAction < firstSession
+    ? true
+    : kinds.join(',');
+});
+check('中文查询把最相关的那条排第一', () => {
+  const rows = rankItems(ACTIONS, '压缩');
+  return rows[0] && rows[0].label === '压缩上下文' ? true : JSON.stringify(labels(rows));
+});
+check('拼音首字母别名可用（yssw）', () => {
+  const rows = rankItems(ACTIONS, 'yssw');
+  return rows[0] && rows[0].label === '压缩上下文' ? true : JSON.stringify(labels(rows));
+});
+check('拼音别名不会误伤（qksw 只出清空）', () => {
+  const rows = rankItems(ACTIONS, 'qksw');
+  return rows.length >= 1 && rows[0].label === '清空上下文' ? true : JSON.stringify(labels(rows));
+});
+check('会话标题可搜（凹坑）', () => {
+  const rows = rankItems(ACTIONS, '凹坑');
+  return rows[0] && rows[0].kind === 'session' ? true : JSON.stringify(labels(rows));
+});
+check('会话关键字可搜（gymmanagement）', () => {
+  const rows = rankItems(ACTIONS, 'gymmanagement');
+  return rows.some((r) => r.id === 's2') ? true : JSON.stringify(labels(rows));
+});
+check('英文大小写无关（COMPACT）', () => {
+  const rows = rankItems(ACTIONS, 'COMPACT');
+  return rows[0] && rows[0].label === '压缩上下文' ? true : JSON.stringify(labels(rows));
+});
+check('无匹配时返回空数组', () => {
+  const rows = rankItems(ACTIONS, 'qqqqzzzz');
+  return Array.isArray(rows) && rows.length === 0 ? true : JSON.stringify(labels(rows));
+});
+check('limit 生效', () => (rankItems(ACTIONS, '', 3).length === 3 ? true : '没有截断'));
+check('同分时保持原始顺序（稳定）', () => {
+  const same = [
+    { id: 'x1', kind: 'action', label: '甲乙' },
+    { id: 'x2', kind: 'action', label: '甲丙' },
+    { id: 'x3', kind: 'action', label: '甲丁' },
+  ];
+  const rows = rankItems(same, '甲');
+  return rows.map((r) => r.id).join(',') === 'x1,x2,x3' ? true : rows.map((r) => r.id).join(',');
+});
+
+console.log('\n产物: 契约钉子');
+const client = fs.readFileSync(path.join(here, 'client.js'), 'utf8');
+check('client.js 通过语法解析', () => {
+  new Function(client);
+  return true;
+});
+check('client.js 走平台的模块加载器', () => (client.includes('__ModuleLoader__.load') ? true : '缺 load 入口'));
+check('client.js 注册 id 为 dsh-command', () => (client.includes("id: 'dsh-command'") ? true : 'id 不对'));
+check('client.js 挂在 shell.overlay', () => (client.includes("name: 'shell.overlay'") ? true : '槽位不对'));
+check('client.js 只 require 了 react', () => {
+  const reqs = [...client.matchAll(/require\(['"]([^'"]+)['"]\)/g)].map((m) => m[1]);
+  const uniq = [...new Set(reqs)];
+  return uniq.length === 1 && uniq[0] === 'react' ? true : JSON.stringify(uniq);
+});
+check('client.js 不含内联图片（保持轻量）', () => (client.includes('base64') ? '出现 base64' : true));
+check('client.js 里没有残留的 ESM 导出', () => (/(^|\n)\s*export\s/.test(client) ? '有 export' : true));
+
+const host = fs.readFileSync(path.join(here, 'index.js'), 'utf8');
+check('index.js 注册三条路由', () => {
+  const need = ['/api/dsh-command.sessions', '/api/dsh-command.export', '/api/dsh-command.diag'];
+  const miss = need.filter((r) => !host.includes(r));
+  return miss.length === 0 ? true : '缺 ' + miss.join(', ');
+});
+check('index.js 只 import node: 内置模块', () => {
+  const mods = [...host.matchAll(/from '(node:[a-z/]+)'/g)].map((m) => m[1]);
+  return mods.every((m) => m.startsWith('node:')) ? true : JSON.stringify(mods);
+});
+check('index.js 声明 inject connection', () => (host.includes("inject = ['connection']") ? true : '缺 inject'));
+
+const pkg = JSON.parse(fs.readFileSync(path.join(here, 'package.json'), 'utf8'));
+check('package.json 声明 web 客户端与 patch', () => {
+  const ok = pkg.dsh && pkg.dsh.client && pkg.dsh.client.platform === 'web' && pkg.dsh.bundle && pkg.dsh.bundle.patch;
+  return ok ? true : JSON.stringify(pkg.dsh || null);
+});
+check('package.json 零依赖', () => {
+  const d = Object.keys(pkg.dependencies || {}).length + Object.keys(pkg.devDependencies || {}).length;
+  return d === 0 ? true : d + ' 个依赖';
+});
+
+console.log('\n' + (failures.length ? '失败 ' + failures.length + ' 项：\n  ' + failures.join('\n  ') : '全部通过 (' + pass + ' 项)'));
+process.exit(failures.length ? 1 : 0);

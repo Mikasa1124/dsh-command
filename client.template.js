@@ -1,0 +1,463 @@
+// dsh-command 客户端半边：Mod+K 命令面板。
+// 只用浏览器 API + 平台注入的 React，不 require 任何内部包 —— 平台升级也打断不了它。
+(function () {
+  var boot = { loaded: false, mounted: false, errors: [] };
+  window.__dshCommandBoot = boot;
+
+  function record(text) {
+    try {
+      boot.errors.push(String(text).slice(0, 300));
+      if (boot.errors.length > 6) boot.errors.shift();
+    } catch (err) { /* ignore */ }
+  }
+
+  window.addEventListener('error', function (e) {
+    if (!e) return;
+    record((e.message || 'error') + (e.lineno ? ' @' + e.lineno : ''));
+  }, true);
+  window.addEventListener('unhandledrejection', function (e) {
+    var r = e && e.reason;
+    record('promise: ' + (r && r.message ? r.message : String(r)));
+  });
+
+  function beacon(ev, extra) {
+    try {
+      var body = { ev: ev, at: Date.now() };
+      if (extra) for (var k in extra) if (Object.prototype.hasOwnProperty.call(extra, k)) body[k] = extra[k];
+      if (typeof fetch === 'function') {
+        fetch('api/dsh-command.diag', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(body),
+          keepalive: true,
+        }).catch(function () { /* ignore */ });
+      }
+    } catch (err) { /* ignore */ }
+  }
+  window.__dshCommandBeacon = beacon;
+
+  // ===== core（构建时由 core.js 内联，勿手改这一段）=====
+  /*__CORE__*/
+  // ===== core 结束 =====
+
+  var SESSIONS_API = 'api/dsh-command.sessions';
+  var EXPORT_API = 'api/dsh-command.export';
+
+  // 内置动作。aliases 是手写的拼音首字母，中文标签本身走子串匹配。
+  function builtinActions() {
+    return [
+      { id: 'act-compact', kind: 'action', label: '压缩上下文', detail: '插入 /compact', aliases: ['yssw', 'compact'], run: function () { return injectText('/compact'); } },
+      { id: 'act-clear', kind: 'action', label: '清空上下文', detail: '插入 /clear', aliases: ['qksw', 'clear'], run: function () { return injectText('/clear'); } },
+      { id: 'act-model', kind: 'action', label: '切换模型', detail: '插入 /model', aliases: ['qhmx', 'model'], run: function () { return injectText('/model'); } },
+      { id: 'act-permission', kind: 'action', label: '权限设置', detail: '插入 /permission', aliases: ['qksz', 'permission'], run: function () { return injectText('/permission'); } },
+      { id: 'act-focus', kind: 'action', label: '聚焦输入框', detail: '把光标放回对话框', aliases: ['jjsrk', 'focus'], run: focusComposer },
+      { id: 'act-copy-url', kind: 'action', label: '复制页面地址', detail: '当前 DSH 页面 URL', aliases: ['fzymdz', 'url'], run: function () { return copyText(String(location.href)); } },
+      { id: 'act-copy-path', kind: 'action', label: '复制工作区路径', detail: '当前会话的工作目录', aliases: ['fzgzqlj', 'cwd'], run: copyWorkspacePath },
+      { id: 'act-refresh', kind: 'action', label: '刷新会话列表', detail: '重新扫描 ~/.dsh/sessions', aliases: ['sxhh', 'refresh'], run: 'refresh' },
+      { id: 'act-diag', kind: 'action', label: '写一条诊断', detail: '把当前状态写进 dsh-command-diag.log', aliases: ['xzd', 'diag'], run: 'diag' },
+    ];
+  }
+
+  var COMMANDS = [
+    { id: 'cmd-plan', kind: 'command', label: '/plan', detail: '计划模式', aliases: ['plan', 'jhms'] },
+    { id: 'cmd-goal', kind: 'command', label: '/goal', detail: '目标模式', aliases: ['goal', 'mbms'] },
+    { id: 'cmd-export', kind: 'command', label: '/export', detail: '导出会话', aliases: ['export', 'dc'] },
+    { id: 'cmd-file', kind: 'command', label: '/file', detail: '附加文件', aliases: ['file', 'fjwj'] },
+  ];
+
+  function composerEl() {
+    var el = document.querySelector('textarea');
+    if (el) return el;
+    var editable = document.querySelector('[contenteditable="true"]');
+    return editable || null;
+  }
+
+  function focusComposer() {
+    var el = composerEl();
+    if (!el) return { ok: false, note: '没找到输入框' };
+    try { el.focus(); } catch (err) { /* ignore */ }
+    return { ok: true, note: '已聚焦输入框' };
+  }
+
+  /** 往对话框塞文本：React 受控组件要走原生 setter，contenteditable 走 execCommand。 */
+  function injectText(text) {
+    var el = composerEl();
+    if (!el) { copyText(text); return { ok: false, note: '没找到输入框，已复制到剪贴板' }; }
+    try {
+      el.focus();
+      if (el.tagName === 'TEXTAREA') {
+        var setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set;
+        var current = String(el.value || '');
+        var next = current && !/\s$/.test(current) ? current + ' ' + text : current + text;
+        setter.call(el, next);
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+      } else {
+        document.execCommand('insertText', false, text);
+      }
+      return { ok: true, note: '已插入 ' + text };
+    } catch (err) {
+      copyText(text);
+      return { ok: false, note: '插入失败，已复制' };
+    }
+  }
+
+  function copyText(text) {
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).catch(function () { /* ignore */ });
+      } else {
+        var ta = document.createElement('textarea');
+        ta.value = text;
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        ta.remove();
+      }
+      return { ok: true, note: '已复制：' + (text.length > 40 ? text.slice(0, 40) + '…' : text) };
+    } catch (err) {
+      return { ok: false, note: '复制失败' };
+    }
+  }
+
+  function copyWorkspacePath() {
+    var sessions = window.__dshCommandSessions || [];
+    var first = sessions[0];
+    var guess = first && first.project ? first.project : '';
+    if (guess) return copyText(guess);
+    return { ok: false, note: '没有可复制的工作区路径' };
+  }
+
+  function relativeTime(ms) {
+    var diff = Date.now() - Number(ms || 0);
+    if (!isFinite(diff) || diff < 0) return '';
+    var min = Math.floor(diff / 60000);
+    if (min < 1) return '刚刚';
+    if (min < 60) return min + ' 分钟前';
+    var hour = Math.floor(min / 60);
+    if (hour < 24) return hour + ' 小时前';
+    var day = Math.floor(hour / 24);
+    if (day < 30) return day + ' 天前';
+    return new Date(Number(ms)).toISOString().slice(0, 10);
+  }
+
+  function fetchSessions() {
+    return fetch(SESSIONS_API, { headers: { accept: 'application/json' } })
+      .then(function (res) { return res.json(); })
+      .then(function (data) {
+        var list = (data && data.sessions) || [];
+        window.__dshCommandSessions = list;
+        return list.map(function (s) {
+          return {
+            id: 'ses-' + s.id,
+            kind: 'session',
+            label: s.title || s.id,
+            detail: (s.project || '') + ' · ' + relativeTime(s.updatedAt),
+            aliases: [s.id.slice(0, 8)],
+            keywords: [s.project],
+            session: s,
+          };
+        });
+      })
+      .catch(function (err) {
+        record('sessions: ' + ((err && err.message) || err));
+        return [];
+      });
+  }
+
+  window.__ModuleLoader__.load({
+    id: 'dsh-command',
+    factory: function (require) {
+      var React = require('react');
+      var h = React.createElement;
+      var useState = React.useState;
+      var useEffect = React.useEffect;
+      var useRef = React.useRef;
+      var useMemo = React.useMemo;
+      var useCallback = React.useCallback;
+
+      var STYLE_ID = 'dsh-command-style';
+      var CSS = ''
+        + '.dshc-overlay{position:fixed;inset:0;z-index:2147483000;display:flex;justify-content:center;'
+        + 'align-items:flex-start;padding-top:14vh;background:rgba(9,11,15,.42);backdrop-filter:blur(2px);}'
+        + '.dshc-panel{width:min(640px,92vw);max-height:min(60vh,520px);display:flex;flex-direction:column;'
+        + 'background:var(--dshc-bg,#1b1f27);color:var(--dshc-fg,#e8eaee);border-radius:12px;overflow:hidden;'
+        + 'box-shadow:0 24px 64px rgba(0,0,0,.45);border:1px solid rgba(255,255,255,.08);}'
+        + '.dshc-input{width:100%;box-sizing:border-box;border:0;outline:0;background:transparent;color:inherit;'
+        + 'font:15px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei",sans-serif;padding:14px 16px;}'
+        + '.dshc-input::placeholder{color:rgba(232,234,238,.42);}'
+        + '.dshc-list{overflow-y:auto;border-top:1px solid rgba(255,255,255,.08);padding:6px;}'
+        + '.dshc-row{display:flex;gap:10px;align-items:center;padding:9px 10px;border-radius:8px;cursor:pointer;}'
+        + '.dshc-row[data-active="1"]{background:rgba(120,170,255,.18);}'
+        + '.dshc-tag{flex:none;font-size:10px;letter-spacing:.04em;padding:2px 6px;border-radius:999px;'
+        + 'background:rgba(255,255,255,.08);color:rgba(232,234,238,.72);}'
+        + '.dshc-label{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13.5px;}'
+        + '.dshc-detail{flex:none;max-width:44%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;'
+        + 'font-size:11.5px;color:rgba(232,234,238,.5);}'
+        + '.dshc-empty{padding:18px;text-align:center;font-size:12.5px;color:rgba(232,234,238,.55);}'
+        + '.dshc-foot{display:flex;gap:14px;padding:8px 14px;border-top:1px solid rgba(255,255,255,.08);'
+        + 'font-size:11px;color:rgba(232,234,238,.45);}'
+        + '.dshc-toast{position:fixed;left:50%;bottom:28px;transform:translateX(-50%);z-index:2147483200;'
+        + 'background:#11151c;color:#e8eaee;border:1px solid rgba(255,255,255,.12);border-radius:8px;'
+        + 'padding:8px 14px;font:12.5px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei",sans-serif;'
+        + 'box-shadow:0 12px 32px rgba(0,0,0,.4);}';
+
+      var KIND_LABEL = { session: '会话', action: '动作', command: '命令' };
+
+      function useToast() {
+        var [toast, setToast] = useState(null);
+        var timer = useRef(0);
+        var push = useCallback(function (text) {
+          setToast(String(text || ''));
+          clearTimeout(timer.current);
+          timer.current = setTimeout(function () { setToast(null); }, 1800);
+        }, []);
+        useEffect(function () {
+          return function () { clearTimeout(timer.current); };
+        }, []);
+        return [toast, push];
+      }
+
+      function Palette() {
+        var [open, setOpen] = useState(false);
+        var [query, setQuery] = useState('');
+        var [active, setActive] = useState(0);
+        var [sessions, setSessions] = useState([]);
+        var [loading, setLoading] = useState(false);
+        var [toast, pushToast] = useToast();
+        var inputRef = useRef(null);
+        var listRef = useRef(null);
+
+        var actions = useMemo(builtinActions, []);
+
+        var items = useMemo(function () {
+          var all = actions.concat(COMMANDS, sessions);
+          return rankItems(all, query, 40);
+        }, [actions, sessions, query]);
+
+        useEffect(function () { setActive(0); }, [query, open]);
+
+        var refresh = useCallback(function () {
+          setLoading(true);
+          fetchSessions().then(function (rows) {
+            setSessions(rows);
+            setLoading(false);
+          });
+        }, []);
+
+        var close = useCallback(function () {
+          setOpen(false);
+          setQuery('');
+        }, []);
+
+        var openPalette = useCallback(function () {
+          setOpen(true);
+          refresh();
+        }, [refresh]);
+
+        // 全局热键。
+        // 注意：Mod+K 是平台自己的会话搜索，抢不过也不该抢，所以默认用 Mod+Shift+P。
+        useEffect(function () {
+          var keysSeen = 0;
+          function onKey(e) {
+            var mod = e.ctrlKey || e.metaKey;
+            if (mod && e.shiftKey && (e.code === 'KeyP' || e.key === 'P' || e.key === 'p')) {
+              e.preventDefault();
+              e.stopPropagation();
+              setOpen(function (was) {
+                if (was) { setQuery(''); return false; }
+                refresh();
+                return true;
+              });
+              return;
+            }
+            // 探针：带修饰键的按键记几个，方便判断「监听器到底有没有挂上」
+            if (mod && keysSeen < 12) {
+              keysSeen += 1;
+              beacon('key-seen', { key: String(e.key).slice(0, 12), code: String(e.code || '').slice(0, 16) });
+            }
+            if (e.key === 'Escape') {
+              setOpen(function (was) {
+                if (was) { e.preventDefault(); e.stopPropagation(); setQuery(''); }
+                return false;
+              });
+            }
+          }
+          window.addEventListener('keydown', onKey, true);
+          return function () { window.removeEventListener('keydown', onKey, true); };
+        }, [refresh]);
+
+        useEffect(function () {
+          if (!open) return;
+          var t = setTimeout(function () {
+            if (inputRef.current) inputRef.current.focus();
+          }, 0);
+          return function () { clearTimeout(t); };
+        }, [open]);
+
+        var runItem = useCallback(function (item, opts) {
+          if (!item) return;
+          opts = opts || {};
+          if (item.kind === 'session') {
+            var s = item.session || {};
+            if (opts.exportIt) {
+              var url = EXPORT_API + '?id=' + encodeURIComponent(s.id || '');
+              var a = document.createElement('a');
+              a.href = url;
+              a.download = (s.id || 'session') + '.md';
+              document.body.appendChild(a);
+              a.click();
+              a.remove();
+              pushToast('正在导出 Markdown');
+            } else {
+              var res = copyText(s.id || '');
+              pushToast(res.note);
+            }
+            close();
+            return;
+          }
+          if (item.kind === 'command') {
+            var r = injectText(item.label);
+            pushToast(r.note);
+            close();
+            return;
+          }
+          if (typeof item.run === 'function') {
+            var out = item.run();
+            if (out && out.note) pushToast(out.note);
+            close();
+            return;
+          }
+          if (item.run === 'refresh') { refresh(); pushToast('已刷新会话列表'); return; }
+          if (item.run === 'diag') {
+            beacon('manual-diag', { query: query, items: items.length, open: open });
+            pushToast('已写诊断');
+            close();
+            return;
+          }
+        }, [close, items.length, open, pushToast, query, refresh]);
+
+        function onInputKeyDown(e) {
+          if (e.key === 'ArrowDown') {
+            e.preventDefault();
+            setActive(function (i) { return items.length ? (i + 1) % items.length : 0; });
+            return;
+          }
+          if (e.key === 'ArrowUp') {
+            e.preventDefault();
+            setActive(function (i) { return items.length ? (i - 1 + items.length) % items.length : 0; });
+            return;
+          }
+          if (e.key === 'Enter') {
+            e.preventDefault();
+            runItem(items[active], { exportIt: e.ctrlKey || e.metaKey });
+            return;
+          }
+          if (e.key === 'Tab') {
+            e.preventDefault();
+            setActive(function (i) { return items.length ? (i + 1) % items.length : 0; });
+          }
+        }
+
+        useEffect(function () {
+          if (!open || !listRef.current) return;
+          var row = listRef.current.querySelector('[data-active="1"]');
+          if (row && row.scrollIntoView) row.scrollIntoView({ block: 'nearest' });
+        }, [active, open]);
+
+        if (!open) {
+          return h(React.Fragment, null,
+            h('style', { id: STYLE_ID, dangerouslySetInnerHTML: { __html: CSS } }),
+            toast ? h('div', { className: 'dshc-toast' }, toast) : null);
+        }
+
+        return h(React.Fragment, null,
+          h('style', { id: STYLE_ID, dangerouslySetInnerHTML: { __html: CSS } }),
+          h('div', {
+            className: 'dshc-overlay',
+            role: 'dialog',
+            'aria-modal': 'true',
+            onMouseDown: function (e) { if (e.target === e.currentTarget) close(); },
+          },
+          h('div', { className: 'dshc-panel' },
+            h('input', {
+              ref: inputRef,
+              className: 'dshc-input',
+              value: query,
+              placeholder: '搜索会话、动作、命令⋯  ↑↓ 选择，Enter 执行，Ctrl+Enter 导出会话',
+              spellCheck: false,
+              autoComplete: 'off',
+              onChange: function (e) { setQuery(e.target.value); },
+              onKeyDown: onInputKeyDown,
+            }),
+            h('div', { className: 'dshc-list', ref: listRef },
+              items.length === 0
+                ? h('div', { className: 'dshc-empty' }, loading ? '正在读会话⋯' : '没有匹配的条目')
+                : items.map(function (item, index) {
+                  return h('div', {
+                    key: item.id + ':' + index,
+                    className: 'dshc-row',
+                    'data-active': index === active ? '1' : '0',
+                    onMouseEnter: function () { setActive(index); },
+                    onMouseDown: function (e) { e.preventDefault(); runItem(item, { exportIt: e.ctrlKey || e.metaKey }); },
+                  },
+                  h('span', { className: 'dshc-tag' }, KIND_LABEL[item.kind] || '条目'),
+                  h('span', { className: 'dshc-label' }, item.label || item.id),
+                  item.detail ? h('span', { className: 'dshc-detail' }, item.detail) : null);
+                })),
+            h('div', { className: 'dshc-foot' },
+              h('span', null, 'Ctrl+Shift+P 开合'),
+              h('span', null, '↑↓ 选择'),
+              h('span', null, 'Enter 执行'),
+              h('span', null, 'Ctrl+Enter 导出会话'),
+              h('span', null, sessions.length + ' 个会话')))),
+          toast ? h('div', { className: 'dshc-toast' }, toast) : null);
+      }
+
+      var registeredCtx = null;
+
+      /**
+       * 槽位是别的插件声明的，插件加载顺序不保证它已经在了：
+       * 直接 register 会报 `slot "shell.overlay" is not declared`。
+       * 必须先 inject 等声明，回调里再 register——这也是桌宠验证过的路径。
+       */
+      function mount(ctx) {
+        var done = false;
+        function register() {
+          if (done || registeredCtx === ctx) return;
+          try {
+            ctx.slots.register({ name: 'shell.overlay', id: 'dsh-command', order: 40 }, Palette);
+            registeredCtx = ctx;
+            done = true;
+            boot.mounted = true;
+            beacon('mounted', { slot: 'shell.overlay' });
+          } catch (err) {
+            record('register: ' + ((err && err.message) || err));
+            beacon('register-error', { err: String((err && err.message) || err).slice(0, 200) });
+          }
+        }
+        try {
+          ctx.slots.inject('shell.overlay', register);
+          beacon('inject', { slot: 'shell.overlay' });
+        } catch (err) {
+          record('inject: ' + ((err && err.message) || err));
+          beacon('inject-error', { err: String((err && err.message) || err).slice(0, 200) });
+          register();
+        }
+      }
+
+      return {
+        inject: ['slots'],
+        apply: function (ctx) {
+          try {
+            mount(ctx);
+          } catch (err) {
+            record('apply: ' + ((err && err.message) || err));
+            throw err;
+          }
+        },
+      };
+    },
+  });
+
+  boot.loaded = true;
+})();

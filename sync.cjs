@@ -1,0 +1,59 @@
+// 把工作区构建同步进 desktop profile，并校验哈希。
+// 同步前先体检：被清零 / JSON 非法的文件绝不允许覆盖过去。
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const crypto = require('node:crypto');
+
+const src = __dirname;
+const dest = path.join(os.homedir(), '.dsh', 'profiles', 'desktop', 'node_modules', 'dsh-command');
+const files = ['client.js', 'index.js', 'package.json', 'cordis.patch.yml', 'README.md'];
+
+const sha = (p) => crypto.createHash('sha1').update(fs.readFileSync(p)).digest('hex').slice(0, 12);
+
+function zeroed(buf) {
+  const n = Math.min(buf.length, 4096);
+  if (n < 16) return false;
+  let z = 0;
+  for (let i = 0; i < n; i += 1) if (buf[i] === 0) z += 1;
+  return z / n > 0.5;
+}
+
+function health(file, p) {
+  const buf = fs.readFileSync(p);
+  if (buf.length === 0) return '空文件';
+  if (zeroed(buf)) return '文件被清零';
+  if (file === 'package.json') {
+    try { JSON.parse(buf.toString('utf8')); } catch (err) { return 'JSON 非法: ' + err.message; }
+  }
+  if (file === 'cordis.patch.yml' && !buf.toString('utf8').includes('dsh-command')) return '内容不对';
+  if (file === 'client.js' && !buf.toString('utf8').includes('__ModuleLoader__')) return '不像客户端 bundle';
+  if (file === 'client.js') {
+    try { new Function(buf.toString('utf8')); } catch (err) { return '语法错误: ' + err.message; }
+  }
+  return null;
+}
+
+fs.mkdirSync(dest, { recursive: true });
+
+let bad = 0;
+for (const f of files) {
+  const a = path.join(src, f);
+  const b = path.join(dest, f);
+  if (!fs.existsSync(a)) {
+    console.log(`跳过 ${f}（工作区没有）`);
+    continue;
+  }
+  const problem = health(f, a);
+  if (problem) {
+    console.log(`拒绝 ${f}：${problem}`);
+    bad += 1;
+    continue;
+  }
+  fs.copyFileSync(a, b);
+  const same = sha(a) === sha(b) && fs.statSync(a).size === fs.statSync(b).size;
+  if (!same) bad += 1;
+  console.log(`${same ? 'OK  ' : 'FAIL'} ${f.padEnd(18)} ${String(fs.statSync(b).size).padStart(7)}B  sha1=${sha(b)}`);
+}
+console.log(bad === 0 ? '\n同步完成，两份一致。' : `\n有 ${bad} 个文件有问题！`);
+process.exit(bad === 0 ? 0 : 1);

@@ -1,0 +1,30 @@
+{
+  "name": "dsh-command",
+  "version": "0.1.0",
+  "description": "Mod+K 命令面板：会话、动作、斜杠命令，一个输入框全部搜得到",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "cordis.patch.yml",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "node build.cjs",
+    "test": "node build.cjs && node selftest.mjs"
+  },
+  "dsh": {
+    "bundle": { "patch": "./cordis.patch.yml" },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": ["@deepseek-ai/dsh-client-ui-slots"]
+    }
+  }
+}
