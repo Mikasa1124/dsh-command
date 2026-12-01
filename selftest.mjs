@@ -187,6 +187,15 @@ check('client.js 用当前会话做复制路径 / 导出', () => {
   return miss.length === 0 ? true : '缺 ' + miss.join(', ');
 });
 
+check('client.js 没有僵尸 loading 状态（空状态不再假加载）', () => {
+  const bad = ['setLoading', '正在读会话'];
+  const still = bad.filter((k) => client.includes(k));
+  return still.length === 0 ? true : '还留着 ' + still.join(', ');
+});
+check('client.js 允许单字中文搜索', () => {
+  return client.includes('q.length === 1 && /[a-z0-9]/.test(q)') ? true : "没放行单字中文";
+});
+
 check('client.js 搜索走缓存索引（不每次按键重建）', () => {
   const need = ['function ensureDomIndex', 'index.nodes', 'lower.indexOf(q)'];
   const miss = need.filter((k) => !client.includes(k));

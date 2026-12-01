@@ -53,6 +53,20 @@
       { id: 'act-focus', kind: 'action', label: '聚焦输入框', detail: '把光标放回对话框', aliases: ['jjsrk', 'focus'], run: focusComposer },
       { id: 'act-copy-url', kind: 'action', label: '复制页面地址', detail: '当前 DSH 页面 URL', aliases: ['fzymdz', 'url'], run: function () { return copyText(String(location.href)); } },
       { id: 'act-copy-path', kind: 'action', label: '复制工作区路径', detail: '复制当前会话的工作目录', aliases: ['fzgzqlj', 'cwd'], run: copyWorkspacePath },
+      // F5 / Ctrl+R 在桌面壳里被拦掉了，所以给自己留一个重载入口：
+      // 改完客户端不清缓存的话，用户只能重启整个应用。
+      {
+        id: 'act-reload',
+        kind: 'action',
+        label: '重载客户端',
+        detail: '刷新页面让改动生效（不动会话）',
+        aliases: ['zzkh', 'reload', 'refresh'],
+        keywords: ['f5', '刷新'],
+        run: function () {
+          setTimeout(function () { window.location.reload(); }, 150);
+          return { ok: true, note: '正在重载客户端…' };
+        },
+      },
       { id: 'act-diag', kind: 'action', label: '写一条诊断', detail: '把当前状态写进 dsh-command-diag.log', aliases: ['xzd', 'diag'], run: 'diag' },
     ];
   }
@@ -228,7 +242,9 @@
 
   function searchDomIndex(index, query, limit) {
     var q = String(query || "").trim().toLowerCase();
-    if (q.length < 2) return [];
+    if (!q) return [];
+    // 单个字母/数字会命中一切，没意义；单个汉字有意义（「你」「我」）
+    if (q.length === 1 && /[a-z0-9]/.test(q)) return [];
     var max = limit || 30;
     var rows = [];
     var seen = [];
@@ -332,19 +348,23 @@
         var [open, setOpen] = useState(false);
         var [query, setQuery] = useState('');
         var [active, setActive] = useState(0);
-        var [loading, setLoading] = useState(false);
         var [toast, pushToast] = useToast();
         var inputRef = useRef(null);
         var listRef = useRef(null);
 
         var actions = useMemo(builtinActions, []);
         var [messages, setMessages] = useState([]);
+        var hintText = (function () {
+          var q = String(query || '').trim();
+          if (q.length === 1 && /[a-z0-9]/.test(q)) return "单个字母会命中一切，多打几个字";
+          return '本会话里没有匹配的内容';
+        })();
         var [searchMeta, setSearchMeta] = useState(null);
 
         // 当前会话内查找：索引只在真正输入时建一次，之后每次按键都走缓存 + 80ms 防抖
         useEffect(function () {
           var q = String(query || '').trim();
-          if (q.length < 2) {
+          if (!q) {
             setMessages([]);
             setSearchMeta(null);
             return;
@@ -354,14 +374,14 @@
             var index = ensureDomIndex(8000);
             var rows = searchDomIndex(index, q, 30);
             setMessages(rows);
-            setSearchMeta({ total: rows.length, ms: Date.now() - t0 });
+            setSearchMeta({ total: rows.length, ms: Date.now() - t0, capped: rows.length >= 30 });
           }, 80);
           return function () { clearTimeout(timer); };
         }, [query]);
 
         var items = useMemo(function () {
           var base = rankItems(actions.concat(COMMANDS), query, 40);
-          if (String(query || '').trim().length < 2) return base;
+          if (!String(query || '').trim()) return base;
           // 搜正文时，命中消息排最前（服务端已按时间倒序）
           return messages.concat(base);
         }, [actions, messages, query]);
@@ -369,7 +389,6 @@
         useEffect(function () { setActive(0); }, [query, open]);
 
         var refresh = useCallback(function () {
-          setLoading(true);
           loadCurrentSession();
         }, []);
 
@@ -529,7 +548,7 @@
             }),
             h('div', { className: 'dshc-list', ref: listRef },
               items.length === 0
-                ? h('div', { className: 'dshc-empty' }, loading ? '正在读会话⋯' : '没有匹配的条目')
+                ? h('div', { className: 'dshc-empty' }, String(query || '').trim().length < 1 ? '输入关键词，搜当前会话的原文' : hintText)
                 : items.map(function (item, index) {
                   return h('div', {
                     key: item.id + ':' + index,
@@ -548,7 +567,7 @@
               h('span', null, 'Enter 执行'),
               h('span', null, 'Ctrl+Enter 导出本会话'),
               searchMeta && searchMeta.total
-                ? h('span', null, '本会话命中 ' + searchMeta.total)
+                ? h('span', null, '本会话命中 ' + searchMeta.total + (searchMeta.capped ? '+' : ''))
                 : null,
               h('span', null, '仅当前会话')))),
           toast ? h('div', { className: 'dshc-toast' }, toast) : null);
