@@ -249,7 +249,11 @@
   function clearHighlight() {
     if (!highlighted) return;
     if (highlighted.timer) clearTimeout(highlighted.timer);
-    try { highlighted.el.style.backgroundColor = highlighted.prev; } catch (err) { /* ignore */ }
+    try {
+      highlighted.el.style.backgroundColor = highlighted.prev;
+      highlighted.el.style.outline = highlighted.prevOutline;
+      highlighted.el.style.outlineOffset = highlighted.prevOffset;
+    } catch (err) { /* ignore */ }
     highlighted = null;
   }
 
@@ -413,6 +417,30 @@
       if (found) return found;
     }
     return null;
+  }
+
+  // 滚到某个元素并高亮。块级元素自带背景，所以背景 + 描边一起上才看得见。
+  function revealEl(el, toastFn, quiet) {
+    if (!el || !el.isConnected) {
+      if (toastFn) toastFn("那句话已经不在页面上了，再搜一次");
+      return false;
+    }
+    try { el.scrollIntoView({ block: "center" }); } catch (err) { /* ignore */ }
+    clearHighlight();
+    highlighted = {
+      el: el,
+      prev: el.style.backgroundColor,
+      prevOutline: el.style.outline,
+      prevOffset: el.style.outlineOffset,
+      timer: 0,
+    };
+    el.style.transition = "background-color .3s, outline-color .3s";
+    el.style.backgroundColor = "rgba(255,214,102,.28)";
+    el.style.outline = "2px solid rgba(255,214,102,.9)";
+    el.style.outlineOffset = "2px";
+    highlighted.timer = setTimeout(clearHighlight, 2600);
+    if (!quiet && toastFn) toastFn("已定位到那句话");
+    return true;
   }
 
   async function jumpToHit(hit, toastFn, quiet) {

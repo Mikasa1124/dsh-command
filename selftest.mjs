@@ -180,10 +180,13 @@ check('client.js 用宿主检索整个会话历史', () => {
   const miss = need.filter((k) => !client.includes(k));
   return miss.length === 0 ? true : '缺 ' + miss.join(', ');
 });
-check('client.js 跳转靠比例滚动 + 逐屏定位', () => {
-  const need = ['function huntNeedle', 'scrollableAncestor', 'function findElByText', 'function jumpToHit'];
+check('client.js 跳转先按序号定位、再退化为词块/滚动', () => {
+  const need = ['function messageBlocks', 'function locateInBlocks', 'blocks.length === total', 'function needleChunks', 'await sleep(260)'];
   const miss = need.filter((k) => !client.includes(k));
   return miss.length === 0 ? true : '缺 ' + miss.join(', ');
+});
+check('client.js 跳转不再拿原始 Markdown 逐字比渲染后的文本', () => {
+  return client.includes('function normalizeText') && client.includes('needleChunks(hit.needle)') ? true : '还在逐字 indexOf';
 });
 check('client.js 不再列会话条目（会话搜索交给平台 Ctrl+K）', () => {
   const dead = ['kind: "session"', "kind: 'session'", 'fetchSessions', 'setSessions', '__dshCommandSessions'];
