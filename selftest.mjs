@@ -381,5 +381,12 @@ check('客户端把会话标题一起发给宿主（二次校验）', () => {
   return true;
 });
 
+check('client.js 面板开着时不画黄框（否则压在半透明遮罩上）', () => {
+  if (!client.includes('function waitOverlayGone')) return '缺 waitOverlayGone';
+  if (!client.includes('querySelector(".dshc-overlay")) return null')) return '缺面板存在性判断';
+  if (!client.includes('overlayGone ? markElement(el, label) : null')) return '画框未受 overlayGone 约束';
+  return true;
+});
+
 console.log('\n' + (failures.length ? '失败 ' + failures.length + ' 项：\n  ' + failures.join('\n  ') : '全部通过 (' + pass + ' 项)'));
 process.exit(failures.length ? 1 : 0);

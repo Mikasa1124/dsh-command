@@ -832,8 +832,27 @@
     return rect.bottom > top + 4 && rect.top < bottom - 4;
   }
 
+  /** 等命令面板从 DOM 上消失。React 卸载是异步的，close() 之后立刻画框会压到面板上。 */
+  async function waitOverlayGone(timeoutMs) {
+    var limit = timeoutMs || 320;
+    var waited = 0;
+    while (waited < limit) {
+      var overlay = null;
+      try { overlay = document.querySelector(".dshc-overlay"); } catch (err) { overlay = null; }
+      if (!overlay) return true;
+      await sleep(20);
+      waited += 20;
+    }
+    return false;
+  }
+
   function markElement(el, label) {
     if (!el || !el.getBoundingClientRect) return null;
+    // 面板还开着就不画：黄框挂在 body 上，会压过半透明遮罩和面板本体，
+    // 看起来就像「框浮在面板上面」。
+    try {
+      if (document.querySelector(".dshc-overlay")) return null;
+    } catch (err) { /* ignore */ }
     var rect = el.getBoundingClientRect();
     if (!rect || (rect.width === 0 && rect.height === 0)) return null;
     var box = document.createElement("div");
@@ -865,13 +884,16 @@
     }
     var how = await scrollElementIntoView(el);
     await sleep(60);
+    // 面板还在（Alt+↑↓ 预览）就别画框，只把页面滚到位
+    var overlayGone = await waitOverlayGone(quiet ? 0 : 320);
     var rect = el.getBoundingClientRect();
     var label = el.getAttribute && el.getAttribute("data-dshc-label") ? el.getAttribute("data-dshc-label") : "";
-    var painted = markElement(el, label);
+    var painted = overlayGone ? markElement(el, label) : null;
     var port = findScrollport();
     beacon("reveal", {
       ok: !!painted,
       method: how.method,
+      overlayGone: overlayGone,
       top: Math.round(rect.top),
       height: Math.round(rect.height),
       inView: rect.top > 0 && rect.bottom < (window.innerHeight || 900),
@@ -931,7 +953,7 @@
         + '.dshc-empty{padding:18px;text-align:center;font-size:12.5px;color:rgba(232,234,238,.55);}'
         + '.dshc-foot{display:flex;gap:14px;padding:8px 14px;border-top:1px solid rgba(255,255,255,.08);'
         + 'font-size:11px;color:rgba(232,234,238,.45);}'
-        + '.dshc-mark{position:fixed;z-index:2147482000;pointer-events:none;border:2px solid #ffd666;'
+        + '.dshc-mark{position:fixed;z-index:2147482900;pointer-events:none;border:2px solid #ffd666;'
         + 'border-radius:8px;box-shadow:0 0 0 3px rgba(255,214,102,.28),0 6px 24px rgba(0,0,0,.28);'
         + 'transition:opacity .3s;} '
         + '.dshc-mark-tag{position:absolute;top:-11px;left:-2px;background:#ffd666;color:#2a2107;'
