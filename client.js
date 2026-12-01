@@ -226,6 +226,10 @@
     return { ok: false, note: '没有可复制的工作区路径' };
   }
 
+  function debugKeys() {
+    try { return window.localStorage && window.localStorage.getItem('dshcDebug') === '1'; } catch (err) { return false; }
+  }
+
   function relativeTime(ms) {
     var diff = Date.now() - Number(ms || 0);
     if (!isFinite(diff) || diff < 0) return '';
@@ -369,8 +373,9 @@
               });
               return;
             }
-            // 探针：带修饰键的按键记几个，方便判断「监听器到底有没有挂上」
-            if (mod && keysSeen < 12) {
+            // 键位探针默认关闭（免得给用户写垃圾日志）：
+            // 控制台里执行 localStorage.setItem('dshcDebug', '1') 后再刷新才记录。
+            if (mod && keysSeen < 12 && debugKeys()) {
               keysSeen += 1;
               beacon('key-seen', { key: String(e.key).slice(0, 12), code: String(e.code || '').slice(0, 16) });
             }
