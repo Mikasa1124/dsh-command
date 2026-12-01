@@ -525,6 +525,7 @@
     if (node) {
       var row = rowOf(node);
       if (row) {
+        try { row.setAttribute("data-dshc-label", "第 " + hit.ordinal + " 条"); } catch (err) { /* ignore */ }
         revealEl(row, toastFn, quiet);
         beacon("jump-hit", { via: "text-present", ordinal: hit.ordinal, total: hit.total });
         return true;
@@ -605,27 +606,73 @@
     return false;
   }
 
-  // 滚到某个元素并高亮。块级元素自带背景，所以背景 + 描边一起上才看得见。
-  function revealEl(el, toastFn, quiet) {
+  // 滚到某个元素，并在它上面画一个独立浮层标记。
+  // 不依赖目标元素自身的样式（React 重渲染会把内联样式抹掉），也不依赖容器层级。
+  function visibleIn(rect, scrollerRect) {
+    if (!rect) return false;
+    var top = scrollerRect ? scrollerRect.top : 0;
+    var bottom = scrollerRect ? scrollerRect.bottom : (window.innerHeight || 900);
+    return rect.bottom > top + 4 && rect.top < bottom - 4;
+  }
+
+  function markElement(el, label) {
+    if (!el || !el.getBoundingClientRect) return null;
+    var rect = el.getBoundingClientRect();
+    if (!rect || (rect.width === 0 && rect.height === 0)) return null;
+    var box = document.createElement("div");
+    box.className = "dshc-mark";
+    box.style.left = Math.round(rect.left - 4) + "px";
+    box.style.top = Math.round(rect.top - 4) + "px";
+    box.style.width = Math.round(rect.width + 8) + "px";
+    box.style.height = Math.round(rect.height + 8) + "px";
+    if (label) {
+      var tag = document.createElement("div");
+      tag.className = "dshc-mark-tag";
+      tag.textContent = label;
+      box.appendChild(tag);
+    }
+    document.body.appendChild(box);
+    setTimeout(function () {
+      box.style.opacity = "0";
+      setTimeout(function () {
+        try { box.remove(); } catch (err) { /* ignore */ }
+      }, 320);
+    }, 2600);
+    return rect;
+  }
+
+  async function revealEl(el, toastFn, quiet) {
     if (!el || !el.isConnected) {
       if (toastFn) toastFn("那句话已经不在页面上了，再搜一次");
       return false;
     }
+    var scroller = conversationScroller();
+    var sRect = scroller && scroller.getBoundingClientRect ? scroller.getBoundingClientRect() : null;
+
     try { el.scrollIntoView({ block: "center" }); } catch (err) { /* ignore */ }
+    await sleep(80);
+
+    var rect = el.getBoundingClientRect();
+    if (scroller && !visibleIn(rect, sRect)) {
+      // 平台自己的滚动可能被「粘底」逻辑抢回去，这里直接按差值推一次
+      var delta = rect.top - (sRect.top + sRect.height / 2);
+      scroller.scrollTop = Math.max(0, scroller.scrollTop + delta);
+      await sleep(120);
+      rect = el.getBoundingClientRect();
+    }
+
     clearHighlight();
-    highlighted = {
-      el: el,
-      prev: el.style.backgroundColor,
-      prevOutline: el.style.outline,
-      prevOffset: el.style.outlineOffset,
-      timer: 0,
-    };
-    el.style.transition = "background-color .3s, outline-color .3s";
-    el.style.backgroundColor = "rgba(255,214,102,.28)";
-    el.style.outline = "2px solid rgba(255,214,102,.9)";
-    el.style.outlineOffset = "2px";
-    highlighted.timer = setTimeout(clearHighlight, 2600);
-    if (!quiet && toastFn) toastFn("已定位到那句话");
+    var label = el.getAttribute && el.getAttribute("data-dshc-label") ? el.getAttribute("data-dshc-label") : "";
+    var painted = markElement(el, label);
+    beacon("reveal", {
+      top: Math.round(rect.top),
+      height: Math.round(rect.height),
+      mark: !!painted,
+      scrollTop: scroller ? Math.round(scroller.scrollTop) : -1,
+      text: String(el.textContent || "").replace(/\s+/g, " ").slice(0, 40),
+      cls: String(el.className || "").slice(0, 40),
+    });
+    if (!quiet && toastFn) toastFn(painted ? "已定位（黄框标出）" : "找到了，但没能量出位置");
     return true;
   }
 
@@ -672,6 +719,12 @@
         + '.dshc-empty{padding:18px;text-align:center;font-size:12.5px;color:rgba(232,234,238,.55);}'
         + '.dshc-foot{display:flex;gap:14px;padding:8px 14px;border-top:1px solid rgba(255,255,255,.08);'
         + 'font-size:11px;color:rgba(232,234,238,.45);}'
+        + '.dshc-mark{position:fixed;z-index:2147482000;pointer-events:none;border:2px solid #ffd666;'
+        + 'border-radius:8px;box-shadow:0 0 0 3px rgba(255,214,102,.28),0 6px 24px rgba(0,0,0,.28);'
+        + 'transition:opacity .3s;} '
+        + '.dshc-mark-tag{position:absolute;top:-11px;left:-2px;background:#ffd666;color:#2a2107;'
+        + 'font:11px/1.6 -apple-system,"Segoe UI","Microsoft YaHei",sans-serif;padding:0 6px;border-radius:5px;'
+        + 'white-space:nowrap;} '
         + '.dshc-toast{position:fixed;left:50%;bottom:28px;transform:translateX(-50%);z-index:2147483200;'
         + 'background:#11151c;color:#e8eaee;border:1px solid rgba(255,255,255,.12);border-radius:8px;'
         + 'padding:8px 14px;font:12.5px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei",sans-serif;'
