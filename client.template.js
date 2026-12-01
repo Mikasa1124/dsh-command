@@ -193,27 +193,55 @@
     return (start > 0 ? "…" : "") + flat.slice(start, end) + (end < flat.length ? "…" : "");
   }
 
-  function domSearch(query, limit) {
+  // 一次遍历把可搜的文本节点连同小写形式缓存下来。
+  // 之后的每次按键只在这个数组里 indexOf，不再碰 DOM、不再 toLowerCase。
+  var domIndex = { at: 0, nodes: [], chars: 0, partial: false };
+
+  function buildDomIndex() {
+    var t0 = Date.now();
+    var nodes = [];
+    var chars = 0;
+    var partial = false;
+    var walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, null);
+    var node;
+    while ((node = walker.nextNode())) {
+      var text = node.nodeValue || "";
+      if (text.length < 4) continue;
+      var el = node.parentElement;
+      if (skipNode(el)) continue;
+      nodes.push({ el: el, text: text, lower: text.toLowerCase() });
+      chars += text.length;
+      if (nodes.length >= 30000 || chars >= 8 * 1024 * 1024) { partial = true; break; }
+    }
+    domIndex = { at: Date.now(), nodes: nodes, chars: chars, partial: partial };
+    if (debugKeys()) {
+      beacon("dom-index", { ms: Date.now() - t0, nodes: nodes.length, chars: chars, partial: partial });
+    }
+    return domIndex;
+  }
+
+  function ensureDomIndex(maxAgeMs) {
+    var age = Date.now() - domIndex.at;
+    if (!domIndex.at || age > (maxAgeMs || 8000)) return buildDomIndex();
+    return domIndex;
+  }
+
+  function searchDomIndex(index, query, limit) {
     var q = String(query || "").trim().toLowerCase();
     if (q.length < 2) return [];
     var max = limit || 30;
     var rows = [];
     var seen = [];
-    var walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, null);
-    var node;
-    while ((node = walker.nextNode()) && rows.length < max) {
-      var text = node.nodeValue || "";
-      if (text.length < 6) continue;
-      var lower = text.toLowerCase();
-      var at = lower.indexOf(q);
+    var nodes = index.nodes;
+    for (var i = 0; i < nodes.length; i += 1) {
+      var item = nodes[i];
+      var at = item.lower.indexOf(q);
       if (at < 0) continue;
-      var el = node.parentElement;
-      if (skipNode(el)) continue;
-      if (seen.indexOf(el) >= 0) continue;
-      seen.push(el);
+      if (seen.indexOf(item.el) >= 0) continue;
+      seen.push(item.el);
       var role = "原文";
       try {
-        var block = el.closest("[data-message-id],[data-role],[class*=message]");
+        var block = item.el.closest("[data-message-id],[data-role],[class*=message]");
         if (block) {
           var who = (block.getAttribute("data-role") || block.className || "").toLowerCase();
           if (who.indexOf("user") >= 0 || who.indexOf("human") >= 0) role = "你";
@@ -223,11 +251,12 @@
       rows.push({
         id: "dom-" + rows.length,
         kind: "message",
-        label: makeSnippetClient(text, at, q.length),
+        label: makeSnippetClient(item.text, at, q.length),
         detail: role + " · 本会话",
-        node: el,
-        needle: String(text).slice(Math.max(0, at - 12), at + q.length + 12).trim(),
+        node: item.el,
+        needle: String(item.text).slice(Math.max(0, at - 12), at + q.length + 12).trim(),
       });
+      if (rows.length >= max) break;
     }
     return rows;
   }
@@ -312,7 +341,7 @@
         var [messages, setMessages] = useState([]);
         var [searchMeta, setSearchMeta] = useState(null);
 
-        // 当前会话内查找：纯 DOM，同步完成，不需要防抖也不需要网络
+        // 当前会话内查找：索引只在真正输入时建一次，之后每次按键都走缓存 + 80ms 防抖
         useEffect(function () {
           var q = String(query || '').trim();
           if (q.length < 2) {
@@ -320,9 +349,14 @@
             setSearchMeta(null);
             return;
           }
-          var rows = domSearch(q, 30);
-          setMessages(rows);
-          setSearchMeta({ total: rows.length });
+          var timer = setTimeout(function () {
+            var t0 = Date.now();
+            var index = ensureDomIndex(8000);
+            var rows = searchDomIndex(index, q, 30);
+            setMessages(rows);
+            setSearchMeta({ total: rows.length, ms: Date.now() - t0 });
+          }, 80);
+          return function () { clearTimeout(timer); };
         }, [query]);
 
         var items = useMemo(function () {
@@ -388,6 +422,11 @@
             if (inputRef.current) inputRef.current.focus();
           }, 0);
           return function () { clearTimeout(t); };
+          // 打开就先建好索引，别等用户敲第一个字才开始扫
+          if (open) {
+            var warm = setTimeout(function () { ensureDomIndex(0); }, 16);
+            return function () { clearTimeout(warm); };
+          }
         }, [open]);
 
         var runItem = useCallback(function (item, opts) {

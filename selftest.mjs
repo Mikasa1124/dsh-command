@@ -170,7 +170,7 @@ check('makeSnippet 折叠换行成单行', () => {
   return snip.includes('\n') ? '没折叠换行' : true;
 });
 check('client.js 只搜当前会话（纯 DOM，不请求服务端）', () => {
-  const need = ['function domSearch', 'createTreeWalker', 'scrollIntoView'];
+  const need = ['function buildDomIndex', 'function searchDomIndex', 'createTreeWalker', 'scrollIntoView'];
   const miss = need.filter((k) => !client.includes(k));
   if (miss.length) return '缺 ' + miss.join(', ');
   if (!/kind:\s*["']message["']/.test(client)) return '结果条目没有标记为 message 类别';
@@ -183,6 +183,12 @@ check('client.js 不再列会话条目（会话搜索交给平台 Ctrl+K）', ()
 });
 check('client.js 用当前会话做复制路径 / 导出', () => {
   const need = ['function loadCurrentSession', 'function exportCurrentSession', 'exportCurrentSession(pushToast)'];
+  const miss = need.filter((k) => !client.includes(k));
+  return miss.length === 0 ? true : '缺 ' + miss.join(', ');
+});
+
+check('client.js 搜索走缓存索引（不每次按键重建）', () => {
+  const need = ['function ensureDomIndex', 'index.nodes', 'lower.indexOf(q)'];
   const miss = need.filter((k) => !client.includes(k));
   return miss.length === 0 ? true : '缺 ' + miss.join(', ');
 });
