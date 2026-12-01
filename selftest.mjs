@@ -224,7 +224,7 @@ check('client.js 用宿主检索整个会话历史', () => {
   return miss.length === 0 ? true : '缺 ' + miss.join(', ');
 });
 check('client.js 跳转先按序号定位、再退化为词块/滚动', () => {
-  const need = ['function messageBlocks', 'function locateInBlocks', 'blocks.length === total', 'function needleChunks', 'await sleep(260)'];
+  const need = ['function messageBlocks', 'function locateInBlocks', 'blocks.length - 1 - fromEnd', 'function needleChunks', 'async function loadEarlierUntil'];
   const miss = need.filter((k) => !client.includes(k));
   return miss.length === 0 ? true : '缺 ' + miss.join(', ');
 });

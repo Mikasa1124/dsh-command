@@ -503,29 +503,65 @@
     return String(text || "").replace(/\s+/g, " ").trim().toLowerCase();
   }
 
-  /** 按 DOM 顺序拿到消息块。DSH 的锚点是 [data-conversation-content]，它没有 data-message-id。 */
-  function messageBlocks() {
-    var content = null;
-    try { content = document.querySelector("[data-conversation-content]"); } catch (err) { content = null; }
-    var blocks = [];
-    if (content) {
-      for (var i = 0; i < content.children.length; i += 1) {
-        var kid = content.children[i];
-        if (String(kid.textContent || "").trim().length < 2) continue;
-        blocks.push(kid);
-      }
-      if (blocks.length) return blocks;
+  /**
+   * 消息行容器。[data-conversation-content] 底下只有一层 .scrollBody，消息行在它下面，
+   * 所以往下钻到第一个「有多个孩子」的节点。
+   */
+  function messageContainer() {
+    var node = null;
+    try { node = document.querySelector("[data-conversation-content]"); } catch (err) { node = null; }
+    if (!node) return null;
+    for (var depth = 0; depth < 5 && node; depth += 1) {
+      if (!node.children || !node.children.length) return node;
+      if (node.children.length > 1) return node;
+      node = node.children[0];
     }
-    // 兜底：滚动容器里文本量够大的直接子元素
-    var scroller = conversationScroller();
-    var kids = scroller && scroller.children ? Array.prototype.slice.call(scroller.children) : [];
-    for (var j = 0; j < kids.length; j += 1) {
-      var el = kids[j];
+    return node;
+  }
+
+  /** 按 DOM 顺序（旧 → 新）拿到当前已渲染的消息行。 */
+  function messageBlocks() {
+    var box = messageContainer();
+    var blocks = [];
+    if (!box || !box.children) return blocks;
+    for (var i = 0; i < box.children.length; i += 1) {
+      var el = box.children[i];
       if (skipNode(el)) continue;
-      if (String(el.textContent || "").trim().length < 8) continue;
+      if (String(el.textContent || "").trim().length < 2) continue;
       blocks.push(el);
     }
     return blocks;
+  }
+
+  /** 列表是「加载更早」式分页：把滚动条顶到最上面，并点掉加载按钮。 */
+  function clickLoadEarlier() {
+    var nodes = [];
+    try { nodes = Array.prototype.slice.call(document.querySelectorAll("button,[role=button]")); } catch (err) { return false; }
+    for (var i = 0; i < nodes.length; i += 1) {
+      var text = String(nodes[i].textContent || "").trim();
+      if (!text || text.length > 12) continue;
+      if (text.indexOf("加载更早") < 0 && text.indexOf("Load earlier") < 0 && text.indexOf("更早") < 0) continue;
+      try { nodes[i].click(); return true; } catch (err) { /* ignore */ }
+    }
+    return false;
+  }
+
+  /** 一直往旧的方向翻，直到不再变长（或者已经够用）。 */
+  async function loadEarlierUntil(scroller, needBlocks, onStep) {
+    var stall = 0;
+    for (var round = 0; round < 80 && stall < 2; round += 1) {
+      var before = scroller.scrollHeight;
+      scroller.scrollTop = 0;
+      await sleep(260);
+      var clicked = clickLoadEarlier();
+      if (clicked) await sleep(360);
+      var after = scroller.scrollHeight;
+      var blocks = messageBlocks().length;
+      if (onStep) onStep({ round: round, blocks: blocks, scrollHeight: after });
+      if (blocks >= needBlocks) return blocks;
+      if (after === before && !clicked) stall += 1; else stall = 0;
+    }
+    return messageBlocks().length;
   }
 
   /** 把 needle 切成可比较的词块：Markdown 符号没了，剩下的文字还在。 */
@@ -566,13 +602,18 @@
     return document.scrollingElement || document.documentElement;
   }
 
-  /** 在眼前这批块里定位：序号直取优先，其次是词块。 */
+  /**
+   * 在已渲染的块里定位。分页列表只保留最近一段，所以必须「从末尾数」：
+   * 第 N 条（共 M 条）→ 从末尾数第 M - N 条。
+   * 这样跳最近的命中不需要加载任何东西，跳很旧的才触发分页。
+   */
   function locateInBlocks(blocks, hit) {
     if (!blocks.length) return null;
     var total = Number(hit.total) || 0;
     var ordinal = Number(hit.ordinal) || 0;
-    if (ordinal > 0 && total > 0 && blocks.length === total && blocks[ordinal - 1]) {
-      return blocks[ordinal - 1];
+    if (ordinal > 0 && total >= ordinal) {
+      var fromEnd = total - ordinal;
+      if (fromEnd >= 0 && fromEnd < blocks.length) return blocks[blocks.length - 1 - fromEnd];
     }
     var chunks = needleChunks(hit.needle);
     for (var c = 0; c < chunks.length; c += 1) {
@@ -584,43 +625,52 @@
     return null;
   }
 
+  /** 目标是否落在「已渲染的这一段之外」。 */
+  function beyondRendered(blocks, hit) {
+    var total = Number(hit.total) || 0;
+    var ordinal = Number(hit.ordinal) || 0;
+    if (!total || !ordinal) return false;
+    return total - ordinal >= blocks.length;
+  }
+
   async function jumpToHit(hit, toastFn, quiet) {
+    var scroller = conversationScroller();
     var blocks = messageBlocks();
     var target = locateInBlocks(blocks, hit);
     if (target) {
       revealEl(target, toastFn, quiet);
-      beacon("jump-hit", { via: "ordinal-or-chunk", ordinal: hit.ordinal, total: hit.total, blocks: blocks.length });
+      beacon("jump-hit", { via: "rendered", ordinal: hit.ordinal, total: hit.total, blocks: blocks.length });
       return true;
     }
 
-    // 滚动扫描：按「第 N / M 条」的比例先滚过去，再一屏一屏找
-    var anchorEl = blocks[0] || conversationRoot();
-    var scroller = anchorEl ? scrollableAncestor(anchorEl) : null;
-    if (!scroller) {
-      if (!quiet && toastFn) toastFn("没能定位：找不到可滚动的对话区");
-      return false;
-    }
-    var total = Math.max(Number(hit.total) || 1, 1);
-    var ratio = Math.min(Math.max((Number(hit.ordinal) || 1) / total, 0), 1);
-    var span = Math.max(scroller.scrollHeight - scroller.clientHeight, 0);
-    var guess = Math.round(ratio * span);
-    scroller.scrollTop = Math.max(0, guess - 120);
-    await sleep(260);
+    // 超出了已渲染的一段：先按比例滚过去，再逐轮往旧的方向加载
+    if (scroller) {
+      var total = Math.max(Number(hit.total) || 1, 1);
+      var ratio = Math.min(Math.max((Number(hit.ordinal) || 1) / total, 0), 1);
+      var span = Math.max(scroller.scrollHeight - scroller.clientHeight, 0);
+      scroller.scrollTop = Math.max(0, Math.round(ratio * span) - 120);
+      await sleep(240);
+      blocks = messageBlocks();
+      target = locateInBlocks(blocks, hit);
+      if (target) {
+        revealEl(target, toastFn, quiet);
+        beacon("jump-hit", { via: "ratio", ordinal: hit.ordinal, total: hit.total, blocks: blocks.length });
+        return true;
+      }
 
-    target = locateInBlocks(messageBlocks(), hit);
-    if (target) { revealEl(target, toastFn, quiet); return true; }
-
-    var step = Math.max(240, Math.floor(scroller.clientHeight * 0.7));
-    for (var i = 1; i <= 16; i += 1) {
-      scroller.scrollTop = Math.max(0, guess - 120 + i * step);
-      await sleep(150);
-      target = locateInBlocks(messageBlocks(), hit);
-      if (target) { revealEl(target, toastFn, quiet); return true; }
-
-      scroller.scrollTop = Math.max(0, guess - 120 - i * step);
-      await sleep(150);
-      target = locateInBlocks(messageBlocks(), hit);
-      if (target) { revealEl(target, toastFn, quiet); return true; }
+      if (beyondRendered(blocks, hit)) {
+        var need = Math.min(total, total - (Number(hit.ordinal) || 0) + 1);
+        var steps = [];
+        await loadEarlierUntil(scroller, need, function (info) { steps.push(info); });
+        blocks = messageBlocks();
+        target = locateInBlocks(blocks, hit);
+        if (target) {
+          revealEl(target, toastFn, quiet);
+          beacon("jump-hit", { via: "paged", ordinal: hit.ordinal, total: hit.total, blocks: blocks.length, rounds: steps.length });
+          return true;
+        }
+        beacon("jump-paged-miss", { ordinal: hit.ordinal, total: hit.total, blocks: blocks.length, steps: steps.slice(-3) });
+      }
     }
 
     beacon("jump-miss", {
@@ -628,13 +678,11 @@
       total: hit.total,
       blocks: messageBlocks().length,
       hasScroller: !!scroller,
-      scrollHeight: scroller ? scroller.scrollHeight : 0,
-      clientHeight: scroller ? scroller.clientHeight : 0,
       hasContent: !!document.querySelector("[data-conversation-content]"),
-      hasScroll: !!document.querySelector("[data-conversation-scroll]"),
+      container: messageContainer() ? messageContainer().tagName + "." + String(messageContainer().className).slice(0, 30) : "",
       needle: String(hit.needle || "").slice(0, 60),
     });
-    if (!quiet && toastFn) toastFn("已滚到第 " + (hit.ordinal || "?") + " 条附近，但页面上没找到那一条");
+    if (!quiet && toastFn) toastFn("已滚到第 " + (hit.ordinal || "?") + " 条附近，但没找到那一条（列表只渲染了一部分）");
     return false;
   }
 
