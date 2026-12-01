@@ -181,6 +181,36 @@
           return { ok: true, note: '正在重载客户端…' };
         },
       },
+      {
+        id: 'act-jump-diag',
+        kind: 'action',
+        label: '诊断跳转',
+        detail: '把对话区结构写进 dsh-command-diag.log',
+        aliases: ['zdtz', 'jumpdiag'],
+        run: function () {
+          var blocks = messageBlocks();
+          var scroller = conversationScroller();
+          var content = null;
+          try { content = document.querySelector("[data-conversation-content]"); } catch (err) { content = null; }
+          beacon("jump-diag", {
+            hasScroll: !!scroller,
+            hasContent: !!content,
+            blocks: blocks.length,
+            scrollHeight: scroller ? scroller.scrollHeight : 0,
+            clientHeight: scroller ? scroller.clientHeight : 0,
+            scrollTop: scroller ? Math.round(scroller.scrollTop) : 0,
+            rootTag: content ? content.tagName + "." + String(content.className).slice(0, 40) : "",
+            samples: blocks.slice(0, 3).map(function (el) {
+              return {
+                tag: el.tagName,
+                cls: String(el.className).slice(0, 40),
+                text: String(el.textContent || "").replace(/\s+/g, " ").slice(0, 40),
+              };
+            }),
+          });
+          return { note: "已写跳转诊断（" + blocks.length + " 块）" };
+        },
+      },
       { id: 'act-diag', kind: 'action', label: '写一条诊断', detail: '把当前状态写进 dsh-command-diag.log', aliases: ['xzd', 'diag'], run: 'diag' },
     ];
   }
@@ -473,30 +503,26 @@
     return String(text || "").replace(/\s+/g, " ").trim().toLowerCase();
   }
 
-  /** 按 DOM 顺序拿到消息块（去掉互相嵌套的重复项）。 */
+  /** 按 DOM 顺序拿到消息块。DSH 的锚点是 [data-conversation-content]，它没有 data-message-id。 */
   function messageBlocks() {
-    var root = conversationRoot() || document.body;
-    var found = [];
-    try {
-      found = Array.prototype.slice.call(root.querySelectorAll("[data-message-id],[data-role],[class*=message]"));
-    } catch (err) { found = []; }
-    if (!found.length) {
-      // 平台换了标记就退回「滚动容器里文本量够大的直接子元素」
-      var scroller = scrollableAncestor(root);
-      var kids = scroller && scroller.children ? Array.prototype.slice.call(scroller.children) : [];
-      found = kids.filter(function (el) { return String(el.textContent || "").trim().length > 8; });
-    }
+    var content = null;
+    try { content = document.querySelector("[data-conversation-content]"); } catch (err) { content = null; }
     var blocks = [];
-    for (var i = 0; i < found.length; i += 1) {
-      var el = found[i];
-      if (skipNode(el)) continue;
-      if (String(el.textContent || "").trim().length < 2) continue;
-      var redundant = false;
-      for (var j = 0; j < blocks.length; j += 1) {
-        if (blocks[j].contains(el)) { redundant = true; break; }
+    if (content) {
+      for (var i = 0; i < content.children.length; i += 1) {
+        var kid = content.children[i];
+        if (String(kid.textContent || "").trim().length < 2) continue;
+        blocks.push(kid);
       }
-      if (redundant) continue;
-      blocks = blocks.filter(function (item) { return !el.contains(item); });
+      if (blocks.length) return blocks;
+    }
+    // 兜底：滚动容器里文本量够大的直接子元素
+    var scroller = conversationScroller();
+    var kids = scroller && scroller.children ? Array.prototype.slice.call(scroller.children) : [];
+    for (var j = 0; j < kids.length; j += 1) {
+      var el = kids[j];
+      if (skipNode(el)) continue;
+      if (String(el.textContent || "").trim().length < 8) continue;
       blocks.push(el);
     }
     return blocks;
@@ -516,7 +542,18 @@
     return chunks.slice(0, 3);
   }
 
+  /** DSH 自己的滚动容器就带这个标记，别再从任意祖先去猜 overflow。 */
+  function conversationScroller() {
+    try {
+      var el = document.querySelector("[data-conversation-scroll]");
+      if (el) return el;
+    } catch (err) { /* ignore */ }
+    return null;
+  }
+
   function scrollableAncestor(el) {
+    var direct = conversationScroller();
+    if (direct) return direct;
     var cur = el;
     while (cur && cur !== document.body) {
       var style = null;
@@ -552,6 +589,7 @@
     var target = locateInBlocks(blocks, hit);
     if (target) {
       revealEl(target, toastFn, quiet);
+      beacon("jump-hit", { via: "ordinal-or-chunk", ordinal: hit.ordinal, total: hit.total, blocks: blocks.length });
       return true;
     }
 
@@ -585,7 +623,18 @@
       if (target) { revealEl(target, toastFn, quiet); return true; }
     }
 
-    if (!quiet && toastFn) toastFn("已滚到第 " + (hit.ordinal || "?") + " 条附近，但页面上没渲染出那一条");
+    beacon("jump-miss", {
+      ordinal: hit.ordinal,
+      total: hit.total,
+      blocks: messageBlocks().length,
+      hasScroller: !!scroller,
+      scrollHeight: scroller ? scroller.scrollHeight : 0,
+      clientHeight: scroller ? scroller.clientHeight : 0,
+      hasContent: !!document.querySelector("[data-conversation-content]"),
+      hasScroll: !!document.querySelector("[data-conversation-scroll]"),
+      needle: String(hit.needle || "").slice(0, 60),
+    });
+    if (!quiet && toastFn) toastFn("已滚到第 " + (hit.ordinal || "?") + " 条附近，但页面上没找到那一条");
     return false;
   }
 
