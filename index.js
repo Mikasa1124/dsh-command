@@ -357,7 +357,20 @@ function listSessionFiles() {
   return out;
 }
 
-function searchSession(sessionId, query, limit, budget) {
+/** 标题比较：客户端只能看到被截断的侧栏标题，所以只比前 12 个「压扁」字符。 */
+function squashTitle(value) {
+  return String(value || '').replace(/[^0-9A-Za-z\u4e00-\u9fa5]+/g, '').toLowerCase();
+}
+
+function titlesAgree(expected, actual) {
+  const a = squashTitle(expected);
+  const b = squashTitle(actual);
+  if (!a || !b) return true; // 任一侧没给标题，不做判断
+  const probe = a.slice(0, 12);
+  return b.indexOf(probe) >= 0 || a.indexOf(b.slice(0, 12)) >= 0;
+}
+
+function searchSession(sessionId, query, limit, budget, expectedTitle) {
   const q = clampQ(query).toLowerCase();
   if (!q) return { hits: [], total: 0, indexed: 0, done: true };
 
@@ -368,6 +381,21 @@ function searchSession(sessionId, query, limit, budget) {
   if (asked && !matched) return { hits: [], total: 0, indexed: 0, done: true, sessionMissing: true, asked };
   const item = matched || listSessionFiles()[0];
   if (!item) return { hits: [], total: 0, indexed: 0, done: true, sessionMissing: !!asked };
+
+  // 客户端「以为是这个会话」但实际不是：说明 DOM 判定错了，明确报出来
+  const actualTitle = item.title || sessionTitle(item.file, item.stat);
+  if (expectedTitle && !titlesAgree(expectedTitle, actualTitle)) {
+    return {
+      hits: [],
+      total: 0,
+      indexed: 0,
+      done: true,
+      sessionMismatch: true,
+      expectedTitle: String(expectedTitle).slice(0, 80),
+      actualTitle: String(actualTitle).slice(0, 80),
+      sessionId: item.id,
+    };
+  }
 
   const entry = advanceSession(item, budget == null ? 4 * 1024 * 1024 : budget);
   const max = Math.min(Math.max(Number(limit) || 30, 1), 100);
@@ -502,6 +530,8 @@ export function apply(ctx) {  diagLog({ ev: 'host-apply', pid: process.pid });
             url.searchParams.get('session') || '',
             clampQ(url.searchParams.get('q')),
             url.searchParams.get('limit') || 30,
+            undefined,
+            url.searchParams.get('t') || '',
           );
           return jsonResponse({ ...result, ms: Date.now() - started });
         } catch (err) {

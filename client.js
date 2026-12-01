@@ -488,11 +488,12 @@
   }
 
   // 历史原文搜索：问宿主。DOM 里只有当前渲染的那一段，靠它搜不全。
-  function searchHistory(sessionId, query) {
+  function searchHistory(sessionId, query, title) {
     var q = String(query || "").trim();
     if (!q) return Promise.resolve({ hits: [], total: 0, done: true });
     var url = SEARCH_API + "?q=" + encodeURIComponent(q) + "&limit=30";
     if (sessionId) url += "&session=" + encodeURIComponent(sessionId);
+    if (title) url += "&t=" + encodeURIComponent(title);
     return fetch(url, { headers: { accept: "application/json" } })
       .then(function (res) { return res.json(); })
       .then(function (data) {
@@ -511,6 +512,8 @@
           indexed: data.indexed || 0,
           done: data.done !== false,
           sessionMissing: !!data.sessionMissing,
+          sessionMismatch: !!data.sessionMismatch,
+          actualTitle: data.actualTitle || "",
         };
       })
       .catch(function (err) {
@@ -556,14 +559,27 @@
     return out;
   }
 
+  // 行文本压扁一次就够了：翻页循环里每轮都会重新比对，重复压扁 500 行纯属浪费。
+  var rowTextCache = null;
+
+  function squashedRow(el) {
+    if (!rowTextCache) rowTextCache = new WeakMap();
+    var raw = String(el.textContent || "");
+    var hit = rowTextCache.get(el);
+    if (hit && hit.len === raw.length) return hit.text;
+    var text = squash(raw);
+    rowTextCache.set(el, { len: raw.length, text: text });
+    return text;
+  }
+
   /** 整行比对：key 是压扁后的长前缀，只有整条消息都包含它才算命中。 */
-  function matchRowByKey(key) {
+  function matchRowByKey(key, only) {
     if (!key || key.length < 8) return null;
-    var rows = topRows();
+    var rows = only && only.length ? only : topRows();
     for (var len = key.length; len >= Math.min(24, key.length); len -= 8) {
       var probe = key.slice(0, len);
       for (var i = 0; i < rows.length; i += 1) {
-        if (squash(rows[i].textContent).indexOf(probe) >= 0) return rows[i];
+        if (squashedRow(rows[i]).indexOf(probe) >= 0) return rows[i];
       }
     }
     return null;
@@ -622,6 +638,35 @@
     }
     if (skipped) record("findTextNode: 跳过 " + skipped + " 个零尺寸命中");
     return null;
+  }
+
+  /** 等子树真的变化，或到超时。比死等固定毫秒快得多。 */
+  function waitForGrowth(node, timeoutMs) {
+    return new Promise(function (resolve) {
+      if (!node) { setTimeout(resolve, timeoutMs); return; }
+      var finished = false;
+      var obs = null;
+      function finish() {
+        if (finished) return;
+        finished = true;
+        try { if (obs) obs.disconnect(); } catch (err) { /* ignore */ }
+        resolve();
+      }
+      try {
+        obs = new MutationObserver(finish);
+        obs.observe(node, { childList: true, subtree: true });
+      } catch (err) { /* 没有 MutationObserver 就退回定时 */ }
+      setTimeout(finish, timeoutMs);
+    });
+  }
+
+  /** 只找出「比 pivot 更旧」的行，也就是刚被插进来的那批。 */
+  function rowsBefore(rows, pivot) {
+    if (!pivot) return rows;
+    for (var i = 0; i < rows.length; i += 1) {
+      if (rows[i] === pivot) return rows.slice(0, i);
+    }
+    return rows;
   }
 
   /** 列表是「加载更早」式分页：找到那个按钮就点掉。 */
@@ -714,25 +759,38 @@
       return false;
     }
 
-    // 2) 往旧的方向翻页，每翻一次都整行比对（分页列表只渲染最近一段）
+    // 2) 往旧的方向翻页，每翻一次只检查新增出来的那批旧行
     var port = findScrollport() || scroller;
+    var content = null;
+    try { content = document.querySelector("[data-conversation-content]") || port; } catch (err) { content = port; }
     var stall = 0;
-    for (var round = 0; round < 60 && stall < 2; round += 1) {
+    var paged = 0;
+    for (var round = 0; round < 80 && stall < 2; round += 1) {
       if (myToken !== jumpToken) { beacon("jump-aborted", { ordinal: hit.ordinal, round: round }); return false; }
-      var heightBefore = port.scrollHeight;
-      port.scrollTop = 0;
-      await sleep(280);
-      var clicked = clickLoadEarlier();
-      if (clicked) await sleep(420);
 
-      row = matchRowByKey(key);
+      var pivot = topRows()[0] || null;
+      port.scrollTop = 0;
+      await sleep(40);
+
+      var growMark = port.scrollHeight;
+      var clicked = clickLoadEarlier();
+      if (!clicked) {
+        // 没有「加载更早」了：已渲染的部分就是全部，收工
+        break;
+      }
+      paged += 1;
+      await waitForGrowth(content, 400);
+
+      var rowsNow = topRows();
+      var fresh = rowsBefore(rowsNow, pivot);
+      row = matchRowByKey(key, fresh) || matchRowByKey(key, rowsNow);
       if (row) {
         try { row.setAttribute("data-dshc-label", "第 " + hit.ordinal + " 条"); } catch (err) { /* ignore */ }
         await revealEl(row, toastFn, quiet);
-        beacon("jump-hit", { via: "row-paged", ordinal: hit.ordinal, rounds: round + 1, rows: topRows().length });
+        beacon("jump-hit", { via: "row-paged", ordinal: hit.ordinal, rounds: paged, rows: rowsNow.length, grew: port.scrollHeight > growMark });
         return true;
       }
-      if (port.scrollHeight === heightBefore && !clicked) stall += 1; else stall = 0;
+      if (port.scrollHeight === growMark) stall += 1; else stall = 0;
     }
 
     // 3) 退路：词块 + 扫屏
@@ -1032,6 +1090,7 @@
         var hintText = (function () {
           var q = String(query || '').trim();
           if (searchMeta && searchMeta.missing) return "没认出当前是哪个会话，切一下会话再试";
+          if (searchMeta && searchMeta.mismatch) return '疑似搜错会话（宿主说实际是「' + String(searchMeta.actualTitle).slice(0, 16) + '」）';
           if (q.length === 1 && /[a-z0-9]/.test(q)) return "单个字母会命中一切，多打几个字";
           return '本会话里没有匹配的内容';
         })();
@@ -1059,10 +1118,12 @@
                   indexed: res.indexed,
                   done: res.done,
                   missing: res.sessionMissing,
+                  mismatch: res.sessionMismatch,
+                  actualTitle: res.actualTitle,
                   ms: Date.now() - t0,
                 });
                 // 会话判定失败时不要继续轮询：否则每 260ms 打一次宿主，还是空结果
-                if (res.sessionMissing) return;
+                if (res.sessionMissing || res.sessionMismatch) return;
                 // 索引还没跑完：继续吃，吃完再刷一次结果
                 if (!res.done) timer = setTimeout(run, 260);
               });

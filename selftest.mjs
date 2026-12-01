@@ -359,5 +359,27 @@ check('client.js 使用频率只记动作与命令', () => {
   return client.includes('item.kind !== "message") bumpUsage') ? true : '消息命中也在累加使用频率';
 });
 
+check('client.js 翻页等 DOM 变化而不是死等固定毫秒', () => {
+  if (!client.includes('function waitForGrowth')) return '缺 waitForGrowth';
+  if (!client.includes('new MutationObserver')) return '缺 MutationObserver';
+  if (client.includes('await sleep(420)')) return '仍在死等 420ms';
+  return true;
+});
+
+check('client.js 翻页只比对新增的旧行（有缓存）', () => {
+  for (const k of ['function rowsBefore', 'function squashedRow', 'var rowTextCache']) {
+    if (!client.includes(k)) return '缺 ' + k;
+  }
+  return true;
+});
+
+check('客户端把会话标题一起发给宿主（二次校验）', () => {
+  if (!client.includes('function searchHistory(sessionId, query, title)')) return '缺 title 参数';
+  if (!client.includes('"&t="')) return '缺 t= 参数';
+  if (!host.includes('function titlesAgree')) return '宿主缺 titlesAgree';
+  if (!host.includes('sessionMismatch: true')) return '宿主缺 sessionMismatch';
+  return true;
+});
+
 console.log('\n' + (failures.length ? '失败 ' + failures.length + ' 项：\n  ' + failures.join('\n  ') : '全部通过 (' + pass + ' 项)'));
 process.exit(failures.length ? 1 : 0);
