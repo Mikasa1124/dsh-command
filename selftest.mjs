@@ -223,8 +223,8 @@ check('client.js 用宿主检索整个会话历史', () => {
   const miss = need.filter((k) => !client.includes(k));
   return miss.length === 0 ? true : '缺 ' + miss.join(', ');
 });
-check('client.js 跳转先按序号定位、再退化为词块/滚动', () => {
-  const need = ['function messageBlocks', 'function locateInBlocks', 'blocks.length - 1 - fromEnd', 'function needleChunks', 'async function loadEarlierUntil'];
+check('client.js 跳转用词块做文本定位（不依赖容器层级）', () => {
+  const need = ['function findTextNode', 'function needleChunks', 'function rowOf', 'via: "sweep-down"', 'via: "paged-text"'];
   const miss = need.filter((k) => !client.includes(k));
   return miss.length === 0 ? true : '缺 ' + miss.join(', ');
 });
