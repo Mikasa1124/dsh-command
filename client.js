@@ -373,12 +373,52 @@
     return { mode: "all", q: trimmed.trim() };
   }
 
+  // 侧栏里的会话标题/预览绝不能算「本会话原文」：
+  // DSH 的侧栏不是 <nav>/<aside>，所以除了语义标签还要按角色与类名兜一层。
+  var SIDEBAR_SELECTOR = [
+    "nav",
+    "aside",
+    "[role=navigation]",
+    "[role=complementary]",
+    "[role=menu]",
+    "[data-session-id]",
+    "[class*=sidebar]",
+    "[class*=Sidebar]",
+    "[class*=session-list]",
+    "[class*=SessionList]",
+    "[class*=history]",
+    "[class*=History]",
+    "[class*=conversation-list]"
+].join(",");
+
   function skipNode(el) {
     if (!el) return true;
     if (el.closest && el.closest(".dshc-overlay")) return true;
-    if (el.closest && el.closest("nav,aside,[role=navigation]")) return true;
+    if (el.closest && el.closest(SIDEBAR_SELECTOR)) return true;
     if (el.closest && el.closest("button,a[href],select,label")) return true;
     return false;
+  }
+
+  // 对话面板 = 输入框所在的那个「够大」的容器。
+  // 从输入框往上爬，第一个宽度接近主区域、又有足够高度的祖先就是消息区所在的 pane。
+  function conversationRoot() {
+    var boxes = document.querySelectorAll("textarea, [contenteditable=true]");
+    var composer = null;
+    for (var i = 0; i < boxes.length; i += 1) {
+      if (boxes[i].closest && boxes[i].closest(".dshc-overlay")) continue;
+      if (boxes[i].closest && boxes[i].closest(SIDEBAR_SELECTOR)) continue;
+      composer = boxes[i];
+      break;
+    }
+    if (!composer) return null;
+    var width = window.innerWidth || 1200;
+    var el = composer.parentElement;
+    while (el && el !== document.body) {
+      var rect = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
+      if (rect && rect.width >= width * 0.45 && rect.height >= 200) return el;
+      el = el.parentElement;
+    }
+    return null;
   }
 
   function makeSnippetClient(text, at, len) {
@@ -398,7 +438,8 @@
     var nodes = [];
     var chars = 0;
     var partial = false;
-    var walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, null);
+    var root = conversationRoot() || document.body;
+    var walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, null);
     var node;
     while ((node = walker.nextNode())) {
       var text = node.nodeValue || "";
@@ -409,9 +450,15 @@
       chars += text.length;
       if (nodes.length >= 30000 || chars >= 8 * 1024 * 1024) { partial = true; break; }
     }
-    domIndex = { at: Date.now(), nodes: nodes, chars: chars, partial: partial };
+    domIndex = {
+      at: Date.now(),
+      nodes: nodes,
+      chars: chars,
+      partial: partial,
+      scope: root === document.body ? "body" : "conversation",
+    };
     if (debugKeys()) {
-      beacon("dom-index", { ms: Date.now() - t0, nodes: nodes.length, chars: chars, partial: partial });
+      beacon("dom-index", { ms: Date.now() - t0, nodes: nodes.length, chars: chars, partial: partial, scope: domIndex.scope });
     }
     return domIndex;
   }

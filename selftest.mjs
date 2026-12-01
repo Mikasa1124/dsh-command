@@ -242,6 +242,13 @@ check('client.js 当前会话优先按侧栏高亮识别', () => {
   return miss.length === 0 ? true : '缺 ' + miss.join(', ');
 });
 
+check('client.js 索引范围收缩到对话面板（不扫侧栏）', () => {
+  const need = ['function conversationRoot', 'createTreeWalker(root', 'SIDEBAR_SELECTOR'];
+  const miss = need.filter((k) => !client.includes(k));
+  if (miss.length) return '缺 ' + miss.join(', ');
+  return client.includes('document.createTreeWalker(document.body') ? '还在扫整个 body' : true;
+});
+
 check('client.js 搜索走缓存索引（不每次按键重建）', () => {
   const need = ['function ensureDomIndex', 'index.nodes', 'lower.indexOf(q)'];
   const miss = need.filter((k) => !client.includes(k));
