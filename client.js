@@ -439,20 +439,6 @@
   // 只搜当前会话，因为跨会话的命中跳不过去——搜出来只是噪音。
   // 命中的节点引用直接留着，回车就拿它 scrollIntoView，比再找一遍准。
 
-  // 只允许一个高亮块存在，连按几次回车不会留下满地黄色
-  var highlighted = null;
-
-  function clearHighlight() {
-    if (!highlighted) return;
-    if (highlighted.timer) clearTimeout(highlighted.timer);
-    try {
-      highlighted.el.style.backgroundColor = highlighted.prev;
-      highlighted.el.style.outline = highlighted.prevOutline;
-      highlighted.el.style.outlineOffset = highlighted.prevOffset;
-    } catch (err) { /* ignore */ }
-    highlighted = null;
-  }
-
   // 前缀语法：">" 只找动作/命令，"#" 只找本会话原文，不打前缀则两边都搜
   function parseQuery(raw) {
     var trimmed = String(raw || "").replace(/^\s+/, "");
@@ -478,36 +464,6 @@
     "[class*=History]",
     "[class*=conversation-list]"
 ].join(",");
-
-  function skipNode(el) {
-    if (!el) return true;
-    if (el.closest && el.closest(".dshc-overlay")) return true;
-    if (el.closest && el.closest(SIDEBAR_SELECTOR)) return true;
-    if (el.closest && el.closest("button,a[href],select,label")) return true;
-    return false;
-  }
-
-  // 对话面板 = 输入框所在的那个「够大」的容器。
-  // 从输入框往上爬，第一个宽度接近主区域、又有足够高度的祖先就是消息区所在的 pane。
-  function conversationRoot() {
-    var boxes = document.querySelectorAll("textarea, [contenteditable=true]");
-    var composer = null;
-    for (var i = 0; i < boxes.length; i += 1) {
-      if (boxes[i].closest && boxes[i].closest(".dshc-overlay")) continue;
-      if (boxes[i].closest && boxes[i].closest(SIDEBAR_SELECTOR)) continue;
-      composer = boxes[i];
-      break;
-    }
-    if (!composer) return null;
-    var width = window.innerWidth || 1200;
-    var el = composer.parentElement;
-    while (el && el !== document.body) {
-      var rect = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
-      if (rect && rect.width >= width * 0.45 && rect.height >= 200) return el;
-      el = el.parentElement;
-    }
-    return null;
-  }
 
   function makeSnippetClient(text, at, len) {
     var pad = 30;
@@ -679,20 +635,6 @@
       out.push(el);
     }
     return out;
-  }
-
-  /** 已渲染内容里还有多少条消息，用来判断目标是否还没渲染出来。 */
-  function renderedRows() {
-    var box = conversationScroller();
-    if (!box) return 0;
-    var count = 0;
-    var nodes;
-    try { nodes = box.querySelectorAll("*"); } catch (err) { return 0; }
-    for (var i = 0; i < nodes.length; i += 1) {
-      var cls = String(nodes[i].className || "");
-      if (/row|turn|message|item/i.test(cls) && String(nodes[i].textContent || "").trim().length > 8) count += 1;
-    }
-    return count;
   }
 
   /** 把 needle 切成可比较的词块：Markdown 符号没了，剩下的文字还在。 */

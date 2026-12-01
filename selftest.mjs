@@ -223,6 +223,11 @@ check('client.js 用宿主检索整个会话历史', () => {
   const miss = need.filter((k) => !client.includes(k));
   return miss.length === 0 ? true : '缺 ' + miss.join(', ');
 });
+check('client.js 通过赋值读回探测可写的滚动容器', () => {
+  const need = ['function canScroll', 'function findScrollport', 'scrollTop = prev + 40', 'function wheelScroll', 'async function scrollElementIntoView'];
+  const missing = need.filter((k) => !client.includes(k));
+  return missing.length ? '缺 ' + missing.join(', ') : true;
+});
 check('client.js 跳转按整行压扁比对（针孔唯一）', () => {
   const need = ['function squash', 'function topRows', 'function matchRowByKey', 'via: "row-match"', 'via: "row-paged"'];
   const miss = need.filter((k) => !client.includes(k));
@@ -255,9 +260,6 @@ check('宿主侧命中按消息去重（一条消息一条结果）', () => {
   return host.includes('hits.push({') && host.includes('ordinal: i + 1') ? true : '命中没有按消息编号';
 });
 
-check('client.js 高亮互斥（不留满地黄块）', () => {
-  return client.includes('function clearHighlight') ? true : '没有 clearHighlight';
-});
 check('client.js 空查询按使用频率排序', () => {
   return client.includes('base = sortByUsage(base)') ? true : '没有 frecency 排序';
 });
@@ -281,12 +283,6 @@ check('client.js 当前会话优先按侧栏高亮识别', () => {
   return miss.length === 0 ? true : '缺 ' + miss.join(', ');
 });
 
-check('client.js 索引范围收缩到对话面板（不扫侧栏）', () => {
-  const need = ['function conversationRoot', 'SIDEBAR_SELECTOR', 'skipNode'];
-  const miss = need.filter((k) => !client.includes(k));
-  if (miss.length) return '缺 ' + miss.join(', ');
-  return client.includes('document.createTreeWalker(document.body') ? '还在扫整个 body' : true;
-});
 
 check('client.js 索引没跑完会自动续查', () => {
   return client.includes('if (!res.done) timer = setTimeout(run, 260)') ? true : '没有续查逻辑';
