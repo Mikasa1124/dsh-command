@@ -508,5 +508,13 @@ check('client.js 补丁没插错函数（小工具里不该出现别人的局部
   }
   return problems.length === 0 ? true : problems.join('；');
 });
+check('client.js 词块兜底改为严格匹配（宽松 OR 会撞无关文本）', () => {
+  if (!client.includes('function strictTextRow(')) return '缺严格搜索';
+  if (!client.includes('if (!longest || longest.length < 10) return null;')) return '缺长度门槛';
+  if (!client.includes('if (prefix && squashedRow(holder).indexOf(prefix) < 0) continue;')) return '缺行内前缀校验';
+  if (/walkBackForHit[\s\S]{0,1200}findTextNode\(/.test(client)) return '推进循环里还在用宽松词块';
+  return true;
+});
+
 console.log('\n' + (failures.length ? '失败 ' + failures.length + ' 项：\n  ' + failures.join('\n  ') : '全部通过 (' + pass + ' 项)'));
 process.exit(failures.length ? 1 : 0);

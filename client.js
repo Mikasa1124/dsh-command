@@ -835,10 +835,34 @@
   // 令牌递增后旧任务自己退出，只有最后发起的那个能落地。
   var jumpToken = 0;
 
+  /** 严格文本搜索：只认最长的那个词块（且 ≥10 字），并要求它所在的行里还能找到 key 前缀。
+   *  宽松版（任一词块命中）在长会话里几乎必然误命中，第 0 轮就能撞上无关段落。 */
+  function strictTextRow(chunks, key) {
+    if (!chunks || !chunks.length) return null;
+    var longest = chunks[0];
+    if (!longest || longest.length < 10) return null;
+    var prefix = String(key || "").slice(0, 16);
+    var root = conversationScroller() || document.querySelector("[data-conversation-content]") || document.body;
+    var walker;
+    try { walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, null); } catch (err) { return null; }
+    var node = null;
+    while ((node = walker.nextNode())) {
+      var text = String(node.nodeValue || "");
+      if (text.length < longest.length) continue;
+      if (text.toLowerCase().indexOf(longest) < 0) continue;
+      var holder = rowOf(node);
+      if (!holder) continue;
+      if (prefix && squashedRow(holder).indexOf(prefix) < 0) continue;
+      if (!hasSize(node.parentElement)) continue;
+      return holder;
+    }
+    return null;
+  }
+
   /** 在窗口化列表里往历史方向走，边走边比对，直到出现目标或走到最早。
    *  窗口化渲染下 DOM 只有视口附近二十来行，所以「翻页找文本」必须靠推动窗口，
    *  而不是假设全量都已渲染。判据是首行文本或 scrollHeight 变了 = 窗口真的动了。 */
-  async function walkBackForHit(hit, key, myToken) {
+  async function walkBackForHit(hit, key, myToken, onProgress) {
     var port = findScrollport() || conversationScroller();
     if (!port) return { row: null, rounds: 0 };
     var rounds = 0;
@@ -850,13 +874,9 @@
       if (myToken !== jumpToken) return { row: null, rounds: rounds, aborted: true, trace: trace };
 
       var rows = topRows();
+      // 只认整行压扁比对：词块兜底是 OR 匹配，短词块会在无关文本上误命中
       var row = matchRowByKey(key, rows);
       if (row) return { row: row, rounds: rounds, via: "row-window", trace: trace };
-      var node = findTextNode(chunks);
-      if (node) {
-        var holder = rowOf(node);
-        if (holder) return { row: holder, rounds: rounds, via: "text-window", trace: trace };
-      }
 
       var firstBefore = rows.length ? squash(rows[0].textContent).slice(0, 32) : "";
       var shBefore = port.scrollHeight;
@@ -903,6 +923,7 @@
       }
       if (still >= 2) break;
       rounds += 1;
+      if (onProgress && rounds % 12 === 0) onProgress(rounds);
     }
     return { row: null, rounds: rounds, via: "exhausted", trace: trace };
   }
@@ -937,7 +958,9 @@
     }
 
     // 3) 窗口化列表：反复归零 scrollTop 把历史窗口一批批往前推，边推边比对
-    var walked = await walkBackForHit(hit, key, myToken);
+    var walked = await walkBackForHit(hit, key, myToken, function (n) {
+      if (!quiet && toastFn) toastFn("往回找第 " + n + " 窗…（目标第 " + hit.ordinal + " / " + hit.total + " 条）");
+    });
     if (walked.aborted) {
       beacon("jump-aborted", { ordinal: hit.ordinal, round: walked.rounds });
       return false;
@@ -954,15 +977,12 @@
       });
       return true;
     }
-    // 3) 退路：词块 + 扫屏（chunks 已在函数开头算好）
-    var node = findTextNode(chunks);
-    if (node) {
-      var fallback = rowOf(node);
-      if (fallback) {
-        await revealEl(fallback, toastFn, quiet, chunks, label);
-        beacon("jump-hit", { via: "chunk-fallback", ordinal: hit.ordinal });
-        return true;
-      }
+    // 4) 退路：严格文本搜索（只认最长词块 + 行内 key 前缀）
+    var strictRow = strictTextRow(chunks, key);
+    if (strictRow) {
+      await revealEl(strictRow, toastFn, quiet, chunks, label);
+      beacon("jump-hit", { via: "strict-text", ordinal: hit.ordinal, rounds: walked.rounds });
+      return true;
     }
 
     beacon("jump-miss", {
