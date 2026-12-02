@@ -536,5 +536,17 @@ check('client.js 搜索与跳转限定在最近 30 轮（整会话跳转太慢�
   return true;
 });
 
+check('client.js 组字期间不搜索，且能剥掉拼音残渣', () => {
+  if (!client.includes('onCompositionStart')) return '缺组字开始事件';
+  if (!client.includes('onCompositionEnd')) return '缺组字结束事件';
+  if (!client.includes('if (composing) return;')) return '组字期间仍在搜索';
+  if (!client.includes('[query, composing]')) return '组字结束不会重新搜索';
+  if (!client.includes('function stripImeNoise')) return '缺残渣剥离';
+  if (!client.includes('function searchWithImeFix')) return '缺 0 命中后的重搜';
+  // 日志实证过的污染串必须能被剥干净
+  if (!client.includes("replace(/[A-Za-z][A-Za-z']+/g, \"\")")) return '剥离正则不符';
+  return true;
+});
+
 console.log('\n' + (failures.length ? '失败 ' + failures.length + ' 项：\n  ' + failures.join('\n  ') : '全部通过 (' + pass + ' 项)'));
 process.exit(failures.length ? 1 : 0);

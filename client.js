@@ -542,6 +542,20 @@
   // 命中的节点引用直接留着，回车就拿它 scrollIntoView，比再找一遍准。
 
   // 前缀语法：">" 只找动作/命令，"#" 只找本会话原文，不打前缀则两边都搜
+  /** 输入法残渣：中文句子中间夹着拼音字母和 ' 分隔符，例如「怎么一个wen't」。
+   *  只在中英混排时剥离，纯英文查询保持原样。 */
+  function stripImeNoise(text) {
+    var s = String(text || "");
+    if (!/[\u4e00-\u9fa5]/.test(s)) return s;              // 纯英文：不动
+    if (!/[A-Za-z]/.test(s)) return s;
+    var cleaned = s
+      .replace(/[A-Za-z][A-Za-z']+/g, "")                    // 连续字母（含 '）一律视为残渣
+      .replace(/['’]+/g, "")
+      .replace(/\s+/g, " ")
+      .trim();
+    return cleaned.length >= 1 ? cleaned : s;
+  }
+
   function parseQuery(raw) {
     var trimmed = String(raw || "").replace(/^\s+/, "");
     if (trimmed.charAt(0) === ">") return { mode: "actions", q: trimmed.slice(1).trim() };
@@ -637,6 +651,21 @@
         record("search: " + ((err && err.message) || err));
         return { hits: [], total: 0, done: true };
       });
+  }
+
+  /** 先按原样搜；0 命中且查询里混着输入法残渣时，剥掉再搜一次。
+   *  日志实证：组字期间提交的是「怎么一个wen't」这种串，宿主自然不会命中。 */
+  function searchWithImeFix(sessionId, query) {
+    return searchHistory(sessionId, query).then(function (res) {
+      if (res.hits.length || !res.done) return res;      // 有命中或没读完：不折腾
+      var clean = stripImeNoise(query);
+      if (!clean || clean === query) return res;
+      return searchHistory(sessionId, clean).then(function (res2) {
+        if (!res2.hits.length) return res;
+        res2.imeFix = clean;
+        return res2;
+      });
+    });
   }
 
   // —— 跳转定位 ——
@@ -1483,6 +1512,8 @@
         var actions = useMemo(builtinActions, []);
         var [messages, setMessages] = useState([]);
         var [searchMeta, setSearchMeta] = useState(null);
+        // 输入法组字期间 value 里是拼音编码，此时搜必然 0 命中且白打宿主
+        var [composing, setComposing] = useState(false);
         var hintText = (function () {
           var q = String(query || '').trim();
           if (searchMeta && searchMeta.missing) return "没认出当前是哪个会话，切一下会话再试";
@@ -1504,6 +1535,7 @@
         // 当前会话内查找：索引只在真正输入时建一次，之后每次按键都走缓存 + 80ms 防抖
         useEffect(function () {
           var parsed = parseQuery(query);
+          if (composing) return;   // 组字中：拼音编码不是搜索词
           if (!parsed.q || parsed.mode === "actions") {
             setMessages([]);
             setSearchMeta(null);
@@ -1516,10 +1548,11 @@
             var t0 = Date.now();
             loadCurrentSession().then(function (cur) {
               if (!alive) return;
-              return searchHistory(cur && cur.id, parsed.q).then(function (res) {
+              return searchWithImeFix(cur && cur.id, parsed.q).then(function (res) {
                 if (!alive) return;
                 setMessages(res.hits);
                 // 每次搜索都留真实数字：以后出问题不用再猜是哪一环
+                if (res.imeFix) pushToast("已忽略输入法残留，按「" + res.imeFix.slice(0, 14) + "」搜索");
                 beacon("search-ok", {
                   q: String(parsed.q).slice(0, 24),
                   hits: res.hits.length,
@@ -1530,6 +1563,7 @@
                   missing: !!res.sessionMissing,
                   mismatch: !!res.sessionMismatch,
                   fallback: !!res.fallback,
+                  imeFix: res.imeFix || "",
                   attempts: attempts + 1,
                   ms: Date.now() - t0,
                   sid: String((cur && cur.id) || "").slice(-8),
@@ -1559,7 +1593,7 @@
             alive = false;
             clearTimeout(timer);
           };
-        }, [query]);
+        }, [query, composing]);
 
         var items = useMemo(function () {
           var parsed = parseQuery(query);
@@ -1782,6 +1816,11 @@
               spellCheck: false,
               autoComplete: 'off',
               onChange: function (e) { setQuery(e.target.value); },
+              onCompositionStart: function () { setComposing(true); },
+              onCompositionEnd: function (e) {
+                setComposing(false);
+                setQuery(e.target.value);   // 组字结束用最终中文重搜
+              },
               onKeyDown: onInputKeyDown,
             }),
             h('div', { className: 'dshc-list', ref: listRef },
