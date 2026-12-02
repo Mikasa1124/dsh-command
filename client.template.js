@@ -828,7 +828,7 @@
       return false;
     }
     // 30 轮最远可能两百多条消息，按每批约 15 行留足余量
-    var MAX_LOADS = 20;
+    var MAX_LOADS = 40;
     var loads = 0;
     var rounds = 0;
     var trace = [];
@@ -859,11 +859,15 @@
         return { row: null, rounds: rounds, loads: loads, via: "load-cap", trace: trace, rows: rows.length };
       }
 
-      // 3) 才允许加载一批「更早」，等它落地再看
+      // 3) 才允许加载一批「更早」；行数一涨就立刻下一批，不再固定等 260ms
+      var rowsBefore = rows.length;
       port.scrollTop = 0;
       loads += 1;
       rounds += 1;
-      await sleep(260);
+      for (var wait = 0; wait < 10; wait += 1) {
+        await sleep(60);
+        if (topRows().length > rowsBefore) break;
+      }
       if (trace.length < 6) trace.push({ r: rounds, rows: topRows().length, need: need, loads: loads });
       if (onProgress) onProgress(loads, topRows().length, need);
     }

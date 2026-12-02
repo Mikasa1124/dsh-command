@@ -234,7 +234,7 @@ check('client.js 分页是往上追加：加载够数后按序号直取', () => 
   if (!client.includes('if (rows.length < total - ordinal + 1) return null;')) return '缺覆盖判断';
   // 不允许无限触发「加载更早」：先到最新端，最多再加载 4 批，目标太旧就直接认输
   if (!client.includes('try { port.scrollTop = port.scrollHeight; } catch (err)')) return '缺先滚到最新端';
-  if (!client.includes('var MAX_LOADS = 20;')) return '缺加载批数上限';
+  if (!client.includes('var MAX_LOADS = 40;')) return '缺加载批数上限';
   if (!client.includes('if (need > reachable) {')) return '缺「目标太旧就放弃」判定';
   if (!client.includes('via: "too-old"')) return '缺 too-old 分支';
   return true;
@@ -551,7 +551,10 @@ check('client.js 组字期间不搜索，且能剥掉拼音残渣', () => {
 
 check('index.js windowStart 按用户提问数算（轮 != 2 条消息）', () => {
   if (!host.includes('const RECENT_TURNS = 30;')) return '缺 RECENT_TURNS';
-  if (!host.includes("if (entry.messages[i].role === 'user') {")) return '没按 user 角色数';
+  if (!host.includes("if (entry.messages[i].role === 'user' && !isMetaUser(entry.messages[i].text)) {")) return '没排除元数据消息';
+  // 元数据也是 user/message，不排除会让轮数翻倍（实测一次问答被拆成元数据+提问两条）
+  if (!host.includes('function isMetaUser(')) return '缺元数据判定';
+  if (!host.includes('/^Current runtime context\\b/')) return '缺运行时元数据特征';
   if (!host.includes('if (userSeen === RECENT_TURNS) { windowStart = i + 1; break; }')) return '缺窗口起点计算';
   if (!host.includes('windowStart,')) return '没返回 windowStart';
   return true;

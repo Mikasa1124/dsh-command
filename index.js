@@ -436,6 +436,16 @@ function titlesAgree(expected, actual) {
   return b.indexOf(probe) >= 0 || a.indexOf(b.slice(0, 12)) >= 0;
 }
 
+/** 运行时元数据也是 user/message，不能算作一轮对话的开头。
+ *  实测这些消息会让轮数翻倍：一次真实问答被拆成「元数据 + 提问」两个 user 消息。 */
+function isMetaUser(text) {
+  const t = String(text || "").trimStart();
+  if (/^Current runtime context\b/.test(t)) return true;
+  if (/^Time sampled while preparing turn\b/.test(t)) return true;
+  if (/^Image "[^"]+" \(sha256:/.test(t)) return true;
+  return false;
+}
+
 /** 去空白串上的下标 → 原串下标。取片段要用原文，不能用在 flat 上算出来的位置。 */
 function flatToRaw(text, flatAt) {
   let seen = -1;
@@ -517,7 +527,7 @@ function searchSession(sessionId, query, limit, budget, expectedTitle) {
   let userSeen = 0;
   let windowStart = 1;
   for (let i = entry.messages.length - 1; i >= 0; i -= 1) {
-    if (entry.messages[i].role === 'user') {
+    if (entry.messages[i].role === 'user' && !isMetaUser(entry.messages[i].text)) {
       userSeen += 1;
       if (userSeen === RECENT_TURNS) { windowStart = i + 1; break; }
     }
@@ -530,6 +540,7 @@ function searchSession(sessionId, query, limit, budget, expectedTitle) {
     sessionId: entry.sessionId,
     windowStart,
     turns: userSeen,
+    metaUsers: entry.messages.filter((m) => m.role === 'user' && isMetaUser(m.text)).length,
   };
 }
 
