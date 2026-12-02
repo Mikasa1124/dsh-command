@@ -890,47 +890,53 @@
   /** 持续往上加载，直到目标序号被覆盖，或连续多轮不再新增。
    *  判据从「单轮内是否有变化」改成「行数是否还在涨」，因为加载一批比一轮的等待更久。
    *  行数是尾部连续段，所以一旦够数就能按序号直取，不依赖文本匹配。 */
+  /** 定位最近窗口里的目标行。
+   *  原则：先滚到最新端（最近的命中必然已渲染），只有真找不到才触发「加载更早」，且最多 4 批。
+   *  上一版不断归零 scrollTop，导致对话区一直卡在「加载更早」。 */
   async function walkBackForHit(hit, key, myToken, onProgress) {
     var port = findScrollport() || conversationScroller();
     if (!port) return { row: null, rounds: 0, via: "no-port" };
 
     var need = Math.max(0, (hit.total || 0) - (hit.ordinal || 0) + 1);
+    var MAX_LOADS = 4;
+    var loads = 0;
     var rounds = 0;
-    var flat = 0;
-    var prevRows = -1;
     var trace = [];
 
-    while (rounds < 400) {
+    // 1) 先到最新端：这一步不触发加载，只把尾部渲染出来
+    try { port.scrollTop = port.scrollHeight; } catch (err) { /* ignore */ }
+    await sleep(140);
+
+    while (true) {
       if (myToken !== jumpToken) return { row: null, rounds: rounds, aborted: true, trace: trace };
 
       var rows = topRows();
 
-      // a) 序号直取（够数就直接拿，最可靠）
       var byOrdinal = rowByOrdinalTail(hit.ordinal, hit.total, rows, key);
-      if (byOrdinal) return { row: byOrdinal, rounds: rounds, via: "ordinal-tail", trace: trace, rows: rows.length };
+      if (byOrdinal) return { row: byOrdinal, rounds: rounds, loads: loads, via: "ordinal-tail", trace: trace, rows: rows.length };
 
-      // b) 整行压扁比对
       var byKey = matchRowByKey(key, rows);
-      if (byKey) return { row: byKey, rounds: rounds, via: "row-window", trace: trace, rows: rows.length };
+      if (byKey) return { row: byKey, rounds: rounds, loads: loads, via: "row-window", trace: trace, rows: rows.length };
 
-      if (prevRows === rows.length) flat += 1;
-      else { flat = 0; prevRows = rows.length; }
-      if (flat >= 14) break;   // 连续 14 次没有新增：认定加载到头了
+      // 2) 目标太旧：现有行数 + 4 批最多约 20 行/批 也覆盖不到，立刻认输，别磨加载
+      var reachable = rows.length + MAX_LOADS * 20;
+      if (need > reachable) {
+        trace.push({ r: rounds, rows: rows.length, need: need, reachable: reachable });
+        return { row: null, rounds: rounds, loads: loads, via: "too-old", trace: trace, rows: rows.length };
+      }
+      if (loads >= MAX_LOADS) {
+        trace.push({ r: rounds, rows: rows.length, need: need, loads: loads });
+        return { row: null, rounds: rounds, loads: loads, via: "load-cap", trace: trace, rows: rows.length };
+      }
 
+      // 3) 才允许加载一批「更早」，等它落地再看
       port.scrollTop = 0;
-      if (flat % 5 === 4) {
-        // scrollTop 偶尔不生效，用滚轮再补一记
-        wheelScroll(port, -Math.round((port.clientHeight || 600) * 0.9));
-      }
-      await sleep(180);
-
+      loads += 1;
       rounds += 1;
-      if (trace.length < 6) {
-        trace.push({ r: rounds, rows: rows.length, need: need, sh: port.scrollHeight, flat: flat });
-      }
-      if (onProgress && rounds % 20 === 0) onProgress(rounds, rows.length, need);
+      await sleep(260);
+      if (trace.length < 6) trace.push({ r: rounds, rows: topRows().length, need: need, loads: loads });
+      if (onProgress) onProgress(loads, topRows().length, need);
     }
-    return { row: null, rounds: rounds, via: "exhausted", trace: trace, rows: topRows().length };
   }
 
   async function jumpToHit(hit, toastFn, quiet) {
@@ -993,7 +999,8 @@
     }
 
     beacon("jump-miss", {
-      reason: "key-not-found",
+      reason: walked.via || "key-not-found",
+      loads: walked.loads || 0,
       rounds: walked.rounds,
       trace: walked.trace || [],
       ordinal: hit.ordinal,
@@ -1003,7 +1010,15 @@
       chunks: chunks,
       scrollHeight: scroller.scrollHeight,
     });
-    if (!quiet && toastFn) toastFn("往回走了 " + walked.rounds + " 窗仍未命中（每窗约 " + topRows().length + " 行）");
+    if (!quiet && toastFn) {
+      if (walked.via === "too-old") {
+        toastFn("第 " + hit.ordinal + " 条在更早的位置，已超出快速定位范围（只跳最近 30 轮）");
+      } else if (walked.via === "load-cap") {
+        toastFn("加载了 " + (walked.loads || 0) + " 批历史仍未命中，放弃以免卡住");
+      } else {
+        toastFn("没找到这条消息（页面上 " + topRows().length + " 行）");
+      }
+    }
     return false;
   }
 

@@ -232,9 +232,11 @@ check('client.js 分页是往上追加：加载够数后按序号直取', () => 
   if (!client.includes('async function walkBackForHit')) return '缺 walkBackForHit';
   if (!client.includes('function rowByOrdinalTail')) return '缺序号直取';
   if (!client.includes('if (rows.length < total - ordinal + 1) return null;')) return '缺覆盖判断';
-  // 判据必须是「行数还在涨」，不能是单轮内变化（加载比一轮等待更久）
-  if (!client.includes('if (prevRows === rows.length) flat += 1;')) return '缺行数增长判据';
-  if (!client.includes('if (flat >= 14) break;')) return '缺收工判定';
+  // 不允许无限触发「加载更早」：先到最新端，最多再加载 4 批，目标太旧就直接认输
+  if (!client.includes('try { port.scrollTop = port.scrollHeight; } catch (err)')) return '缺先滚到最新端';
+  if (!client.includes('var MAX_LOADS = 4;')) return '缺加载批数上限';
+  if (!client.includes('if (need > reachable) {')) return '缺「目标太旧就放弃」判定';
+  if (!client.includes('via: "too-old"')) return '缺 too-old 分支';
   return true;
 });
 check('client.js 跳转不再拿原始 Markdown 逐字比渲染后的文本', () => {
