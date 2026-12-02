@@ -522,7 +522,10 @@ check('client.js 词块兜底改为严格匹配（宽松 OR 会撞无关文本�
 
 check('client.js 搜索与跳转限定在最近 30 轮（整会话跳转太慢）', () => {
   if (!client.includes('var RECENT_TURNS = 30;')) return '缺轮数常量';
-  if (!client.includes('var cutoff = totalMsgs > 0 ? totalMsgs - RECENT_MESSAGES : 0;')) return '缺序号截止';
+  if (!client.includes('var msgCount = (all[0] && all[0].total) || (data && data.indexed) || 0;')) return '缺消息总数取值';
+  if (!client.includes('var cutoff = msgCount > RECENT_MESSAGES ? msgCount - RECENT_MESSAGES : 0;')) return '缺序号截止';
+  // 回归防线：绝不能再用响应的 total 当消息总数（那是命中条数，会让过滤整体失效）
+  if (/var cutoff[^;]*data\.total/.test(client)) return '又拿命中条数当消息总数了';
   if (!client.includes('var recent = cutoff > 0 ? all.filter(')) return '缺过滤';
   if (!client.includes('&limit=200')) return '缺取宽限额（避免老命中共占额度）';
   if (!client.includes('更早 ')) return '缺更早条数提示';

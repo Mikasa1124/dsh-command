@@ -591,12 +591,17 @@
       .then(function (res) { return res.json(); })
       .then(function (data) {
         var all = (data && data.hits) || [];
-        var totalMsgs = (data && data.total) || 0;
+        // 注意：响应的 total 是「命中条数」，indexed 才是「消息总数」。
+        // 每条命中自带的 total 也是消息总数，与 ordinal 同一基准，优先用它。
+        var msgCount = (all[0] && all[0].total) || (data && data.indexed) || 0;
         // 只留最近 60 条消息（30 轮）。先取 200 条再过滤，免得老命中共占满列表额度。
-        var cutoff = totalMsgs > 0 ? totalMsgs - RECENT_MESSAGES : 0;
+        var cutoff = msgCount > RECENT_MESSAGES ? msgCount - RECENT_MESSAGES : 0;
         var recent = cutoff > 0 ? all.filter(function (hit) { return hit.ordinal > cutoff; }) : all;
+        // older = 全会话命中条数 − 最近窗口内的命中条数
         var older = Math.max(0, ((data && data.total) || 0) - recent.length);
         var hits = recent.slice(0, 30);
+        // 兜底：万一 cutoff 没算出来（消息总数为 0），宁可全给也别造假
+        if (!hits.length && all.length && msgCount === 0) hits = all.slice(0, 30);
         return {
           hits: hits.map(function (hit, i) {
             return {
@@ -898,6 +903,12 @@
     if (!port) return { row: null, rounds: 0, via: "no-port" };
 
     var need = Math.max(0, (hit.total || 0) - (hit.ordinal || 0) + 1);
+    // 兜底：这条命中比最近窗口还旧（列表过滤没拦住时），直接说清楚，别去磨加载
+    if (hit.total && need > RECENT_MESSAGES + 40) {
+      if (!quiet && toastFn) toastFn("第 " + hit.ordinal + " 条在更早的位置，已超出快速定位范围（只跳最近 30 轮）");
+      beacon("jump-skip", { ordinal: hit.ordinal, total: hit.total, need: need, reason: "out-of-window" });
+      return false;
+    }
     var MAX_LOADS = 4;
     var loads = 0;
     var rounds = 0;
