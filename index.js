@@ -23,6 +23,10 @@ const ZSTD_MAGIC = [0x28, 0xb5, 0x2f, 0xfd];
 // 标题只需要文件开头一点点内容，别把 3MB 的会话整份解压
 const TITLE_SCAN_BYTES = 512 * 1024;
 const TITLE_MAX_CHARS = 90;
+/** 只跳最近这么多轮。「轮」= 用户提问数：一次提问后常跟着 5~8 条 assistant
+ *  消息（思考/工具叙述/正式回复分开记），按消息条数算窗口会小得离谱。 */
+const RECENT_TURNS = 30;
+
 /** 搜索时单次解析的预算：会话文件常有 10MB，4MB 一次要读三轮，
  *  而最近的消息在文件末尾，最后才进索引——搜最近的内容会误报「没有」。 */
 const SEARCH_BUDGET = 32 * 1024 * 1024;
@@ -509,7 +513,24 @@ function searchSession(sessionId, query, limit, budget, expectedTitle) {
   }
   // 越近的越相关，但都带着序号，跳转靠它
   hits.sort((a, b) => b.ordinal - a.ordinal);
-  return { hits: hits.slice(0, max), total: hits.length, indexed: total, done: entry.done, sessionId: entry.sessionId };
+  // 从末尾往前数第 RECENT_TURNS 个 user 消息，窗口就从它开始
+  let userSeen = 0;
+  let windowStart = 1;
+  for (let i = entry.messages.length - 1; i >= 0; i -= 1) {
+    if (entry.messages[i].role === 'user') {
+      userSeen += 1;
+      if (userSeen === RECENT_TURNS) { windowStart = i + 1; break; }
+    }
+  }
+  return {
+    hits: hits.slice(0, max),
+    total: hits.length,
+    indexed: total,
+    done: entry.done,
+    sessionId: entry.sessionId,
+    windowStart,
+    turns: userSeen,
+  };
 }
 
 function exportMarkdown(id, query) {

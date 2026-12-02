@@ -494,13 +494,13 @@
         var all = (data && data.hits) || [];
         // 注意：响应的 total 是「命中条数」，indexed 才是「消息总数」。
         // 每条命中自带的 total 也是消息总数，与 ordinal 同一基准，优先用它。
-        var msgCount = (all[0] && all[0].total) || (data && data.indexed) || 0;
-        // 只留最近 60 条消息（30 轮）。先取 200 条再过滤，免得老命中共占满列表额度。
-        var cutoff = msgCount > RECENT_MESSAGES ? msgCount - RECENT_MESSAGES : 0;
+        // 窗口由宿主按「用户提问数」算出（windowStart）：一轮 = 一次提问 + 它的所有回复。
+        // 以前按消息条数算窗口，60 条只覆盖 8 轮左右，所以「三轮之前」的东西会被判成更早。
+        var cutoff = Math.max(0, ((data && data.windowStart) || 1) - 1);
         var recent = cutoff > 0 ? all.filter(function (hit) { return hit.ordinal > cutoff; }) : all;
         // older = 全会话命中条数 − 最近窗口内的命中条数
         var older = Math.max(0, ((data && data.total) || 0) - recent.length);
-        var hits = recent.slice(0, 30);
+        var hits = recent.slice(0, 60);
         // 兜底：万一 cutoff 没算出来（消息总数为 0），宁可全给也别造假
         if (!hits.length && all.length && msgCount === 0) hits = all.slice(0, 30);
         return {
@@ -510,7 +510,7 @@
               kind: "message",
               label: hit.snippet,
               detail: (hit.role === "user" ? "你" : "助手") + " · 第 " + hit.ordinal + " / " + hit.total + " 条",
-              hit: hit,
+              hit: Object.assign({}, hit, { windowStart: cutoff + 1 }),
             };
           }),
           total: data.total || 0,
@@ -820,13 +820,15 @@
     if (!port) return { row: null, rounds: 0, via: "no-port" };
 
     var need = Math.max(0, (hit.total || 0) - (hit.ordinal || 0) + 1);
-    // 兜底：这条命中比最近窗口还旧（列表过滤没拦住时），直接说清楚，别去磨加载
-    if (hit.total && need > RECENT_MESSAGES + 40) {
+    // 兜底：这条命中比窗口还旧（列表过滤没拦住时），直接说清楚，别去磨加载
+    var winStart = hit.windowStart || 1;
+    if (hit.total && hit.ordinal < winStart) {
       if (!quiet && toastFn) toastFn("第 " + hit.ordinal + " 条在更早的位置，已超出快速定位范围（只跳最近 30 轮）");
       beacon("jump-skip", { ordinal: hit.ordinal, total: hit.total, need: need, reason: "out-of-window" });
       return false;
     }
-    var MAX_LOADS = 4;
+    // 30 轮最远可能两百多条消息，按每批约 15 行留足余量
+    var MAX_LOADS = 20;
     var loads = 0;
     var rounds = 0;
     var trace = [];

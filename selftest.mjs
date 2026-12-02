@@ -234,7 +234,7 @@ check('client.js 分页是往上追加：加载够数后按序号直取', () => 
   if (!client.includes('if (rows.length < total - ordinal + 1) return null;')) return '缺覆盖判断';
   // 不允许无限触发「加载更早」：先到最新端，最多再加载 4 批，目标太旧就直接认输
   if (!client.includes('try { port.scrollTop = port.scrollHeight; } catch (err)')) return '缺先滚到最新端';
-  if (!client.includes('var MAX_LOADS = 4;')) return '缺加载批数上限';
+  if (!client.includes('var MAX_LOADS = 20;')) return '缺加载批数上限';
   if (!client.includes('if (need > reachable) {')) return '缺「目标太旧就放弃」判定';
   if (!client.includes('via: "too-old"')) return '缺 too-old 分支';
   return true;
@@ -526,9 +526,10 @@ check('client.js 词块兜底改为严格匹配（宽松 OR 会撞无关文本�
 
 check('client.js 搜索与跳转限定在最近 30 轮（整会话跳转太慢）', () => {
   if (!client.includes('var RECENT_TURNS = 30;')) return '缺轮数常量';
-  if (!client.includes('var msgCount = (all[0] && all[0].total) || (data && data.indexed) || 0;')) return '缺消息总数取值';
-  if (!client.includes('var cutoff = msgCount > RECENT_MESSAGES ? msgCount - RECENT_MESSAGES : 0;')) return '缺序号截止';
-  // 回归防线：绝不能再用响应的 total 当消息总数（那是命中条数，会让过滤整体失效）
+  // 窗口起点由宿主按「用户提问数」算出：一轮 = 一次提问 + 它后面所有 assistant 消息。
+  // 按消息条数截窗口是错的——实测一次提问后有 5~8 条 assistant 消息。
+  if (!client.includes('var cutoff = Math.max(0, ((data && data.windowStart) || 1) - 1);')) return '缺按 windowStart 取窗口';
+  if (!client.includes('hit: Object.assign({}, hit, { windowStart: cutoff + 1 })')) return '命中没带窗口起点';
   if (/var cutoff[^;]*data\.total/.test(client)) return '又拿命中条数当消息总数了';
   if (!client.includes('var recent = cutoff > 0 ? all.filter(')) return '缺过滤';
   if (!client.includes('&limit=200')) return '缺取宽限额（避免老命中共占额度）';
@@ -545,6 +546,14 @@ check('client.js 组字期间不搜索，且能剥掉拼音残渣', () => {
   if (!client.includes('function searchWithImeFix')) return '缺 0 命中后的重搜';
   // 日志实证过的污染串必须能被剥干净
   if (!client.includes("replace(/[A-Za-z][A-Za-z']+/g, \"\")")) return '剥离正则不符';
+  return true;
+});
+
+check('index.js windowStart 按用户提问数算（轮 != 2 条消息）', () => {
+  if (!host.includes('const RECENT_TURNS = 30;')) return '缺 RECENT_TURNS';
+  if (!host.includes("if (entry.messages[i].role === 'user') {")) return '没按 user 角色数';
+  if (!host.includes('if (userSeen === RECENT_TURNS) { windowStart = i + 1; break; }')) return '缺窗口起点计算';
+  if (!host.includes('windowStart,')) return '没返回 windowStart';
   return true;
 });
 
