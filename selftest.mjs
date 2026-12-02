@@ -478,5 +478,35 @@ check('client.js 有「跳转自检」动作，一次问完谁能滚、谁会钳
   return true;
 });
 
+check('client.js 补丁没插错函数（小工具里不该出现别人的局部变量）', () => {
+  // 事故原样：一行 if (chunks && chunks.length)... 被插进了 isInView，
+  // 导致每次跳转都抛 chunks is not defined，而且异常被吞掉看不见。
+  const HELPERS = ['viewportInfo', 'isInView', 'focusBoxInRow', 'canScroll', 'findScrollport', 'topRows', 'rowByOrdinal', 'matchRowByKey', 'markElement', 'wheelScroll', 'squashedRow'];
+  const FOREIGN = ['chunks', 'label', 'toastFn', 'quiet', 'hit', 'target'];
+  const problems = [];
+  for (const name of HELPERS) {
+    const re = new RegExp('function\\s+' + name + '\\s*\\(([^)]*)\\)\\s*\\{');
+    const m = re.exec(client);
+    if (!m) { problems.push(name + ' 找不到'); continue; }
+    const params = m[1].split(',').map((x) => x.trim().split('=')[0].trim()).filter(Boolean);
+    const open = client.indexOf('{', m.index + m[0].length - 1);
+    let depth = 0;
+    let close = -1;
+    for (let i = open; i < client.length; i += 1) {
+      if (client[i] === '{') depth += 1;
+      else if (client[i] === '}') { depth -= 1; if (depth === 0) { close = i + 1; break; } }
+    }
+    if (close < 0) { problems.push(name + ' 括号不配对'); continue; }
+    const body = client.slice(open, close);
+    for (const id of FOREIGN) {
+      if (params.indexOf(id) >= 0) continue;
+      if (!new RegExp('(?<!\\.)\\b' + id + '\\b').test(body)) continue;
+      // 函数内部自己声明的局部变量不算外来（squashedRow 里的 var hit）
+      if (new RegExp('(?:var|let|const)\\s+' + id + '\\b').test(body)) continue;
+      problems.push(name + ' 里出现了外来的 ' + id);
+    }
+  }
+  return problems.length === 0 ? true : problems.join('；');
+});
 console.log('\n' + (failures.length ? '失败 ' + failures.length + ' 项：\n  ' + failures.join('\n  ') : '全部通过 (' + pass + ' 项)'));
 process.exit(failures.length ? 1 : 0);

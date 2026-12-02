@@ -873,8 +873,16 @@
       }
 
       if (!changed) {
-        // 滚动没推动窗口：试一次「加载更早」按钮
-        if (clickLoadEarlier()) {
+        // 赋值推不动窗口：先试合成滚轮（走应用自己的滚轮通路），再试「加载更早」按钮
+        var vhNow = port.clientHeight || 600;
+        wheelScroll(port, -Math.round(vhNow * 0.9));
+        await sleep(120);
+        var rows3 = topRows();
+        var first3 = rows3.length ? squash(rows3[0].textContent).slice(0, 32) : "";
+        if (first3 !== firstBefore || port.scrollHeight !== shBefore) {
+          changed = true;
+          still = 0;
+        } else if (clickLoadEarlier()) {
           await waitForGrowth(port, 500);
           still = 0;
         } else {
@@ -1055,8 +1063,6 @@
 
   /** 到位判定：普通行要完整进视口；超高行只要铺满大部分视口且上边缘没跑太远。 */
   function isInView(el) {
-    // 等遮罩的这段时间布局可能又动了，画之前重算一次片段矩形
-    if (chunks && chunks.length) focus = focusBoxInRow(el, chunks) || focus;
     var info = viewportInfo(el);
     if (info.height >= info.vh - 40) {
       return info.ratio > 0.7 && info.rect.top > -info.height * 0.6 && info.rect.top < info.vh * 0.5;
@@ -1291,6 +1297,8 @@
 
     // 面板还在（Alt+↑↓ 预览）就别画框，只把页面滚到位
     var overlayGone = await waitOverlayGone(quiet ? 0 : 320);
+    // 等遮罩的这段时间布局可能又动了，画之前重算一次片段矩形
+    if (chunks && chunks.length) focus = focusBoxInRow(el, chunks) || focus;
     var info = viewportInfo(el);
     var painted = overlayGone ? markElement(focus ? focus.el : el, label, focus ? focus.rect : null) : null;
     var port = findScrollport();
@@ -1538,7 +1546,16 @@
           opts = opts || {};
           if (item.kind === 'message') {
             close();
-            jumpToHit(item.hit, pushToast);
+            // 跳转是异步的，异常原来会变成未处理的 rejection：既没日志也没提示
+            try {
+              Promise.resolve(jumpToHit(item.hit, pushToast)).catch(function (err) {
+                beacon('jump-error', { err: String((err && err.message) || err) });
+                pushToast('跳转出错：' + String((err && err.message) || err).slice(0, 60));
+              });
+            } catch (err) {
+              beacon('jump-error', { err: String((err && err.message) || err) });
+              pushToast('跳转出错：' + String((err && err.message) || err).slice(0, 60));
+            }
             return;
           }
           if (item.kind === 'command') {
