@@ -518,5 +518,14 @@ check('client.js 词块兜底改为严格匹配（宽松 OR 会撞无关文本�
   return true;
 });
 
+check('client.js 搜索与跳转限定在最近 30 轮（整会话跳转太慢）', () => {
+  if (!client.includes('var RECENT_TURNS = 30;')) return '缺轮数常量';
+  if (!client.includes('var cutoff = totalMsgs > 0 ? totalMsgs - RECENT_MESSAGES : 0;')) return '缺序号截止';
+  if (!client.includes('var recent = cutoff > 0 ? all.filter(')) return '缺过滤';
+  if (!client.includes('&limit=200')) return '缺取宽限额（避免老命中共占额度）';
+  if (!client.includes('更早 ')) return '缺更早条数提示';
+  return true;
+});
+
 console.log('\n' + (failures.length ? '失败 ' + failures.length + ' 项：\n  ' + failures.join('\n  ') : '全部通过 (' + pass + ' 项)'));
 process.exit(failures.length ? 1 : 0);

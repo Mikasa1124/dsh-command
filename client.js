@@ -576,16 +576,27 @@
   }
 
   // 历史原文搜索：问宿主。DOM 里只有当前渲染的那一段，靠它搜不全。
+  /** 只在最近这么多轮里搜与跳。一轮 = 你 + 助手 = 2 条消息。
+   *  整个会话也能搜，但跳转要先往回扒历史，几十秒都到不了，收益不成比例。 */
+  var RECENT_TURNS = 30;
+  var RECENT_MESSAGES = RECENT_TURNS * 2;
+
   function searchHistory(sessionId, query, title) {
     var q = String(query || "").trim();
     if (!q) return Promise.resolve({ hits: [], total: 0, done: true });
-    var url = SEARCH_API + "?q=" + encodeURIComponent(q) + "&limit=30";
+    var url = SEARCH_API + "?q=" + encodeURIComponent(q) + "&limit=200";
     if (sessionId) url += "&session=" + encodeURIComponent(sessionId);
     if (title) url += "&t=" + encodeURIComponent(title);
     return fetch(url, { headers: { accept: "application/json" } })
       .then(function (res) { return res.json(); })
       .then(function (data) {
-        var hits = (data && data.hits) || [];
+        var all = (data && data.hits) || [];
+        var totalMsgs = (data && data.total) || 0;
+        // 只留最近 60 条消息（30 轮）。先取 200 条再过滤，免得老命中共占满列表额度。
+        var cutoff = totalMsgs > 0 ? totalMsgs - RECENT_MESSAGES : 0;
+        var recent = cutoff > 0 ? all.filter(function (hit) { return hit.ordinal > cutoff; }) : all;
+        var older = Math.max(0, ((data && data.total) || 0) - recent.length);
+        var hits = recent.slice(0, 30);
         return {
           hits: hits.map(function (hit, i) {
             return {
@@ -597,6 +608,7 @@
             };
           }),
           total: data.total || 0,
+          older: older,
           indexed: data.indexed || 0,
           done: data.done !== false,
           sessionMissing: !!data.sessionMissing,
@@ -1438,7 +1450,7 @@
           if (searchMeta && searchMeta.missing) return "没认出当前是哪个会话，切一下会话再试";
           if (searchMeta && searchMeta.mismatch) return '疑似搜错会话（宿主说实际是「' + String(searchMeta.actualTitle).slice(0, 16) + '」）';
           if (q.length === 1 && /[a-z0-9]/.test(q)) return "单个字母会命中一切，多打几个字";
-          return '本会话里没有匹配的内容';
+          return '最近 ' + RECENT_TURNS + ' 轮里没有匹配';
         })();
 
         // 当前会话内查找：索引只在真正输入时建一次，之后每次按键都走缓存 + 80ms 防抖
@@ -1459,6 +1471,7 @@
                 if (!alive) return;
                 setMessages(res.hits);
                 setSearchMeta({
+                  older: res.older || 0,
                   total: res.total,
                   indexed: res.indexed,
                   done: res.done,
@@ -1698,7 +1711,7 @@
               ref: inputRef,
               className: 'dshc-input',
               value: query,
-              placeholder: '搜本会话原文 / 跑命令⋯  「>」只搜命令  「#」只搜原文  Alt+↑↓ 翻命中',
+              placeholder: '搜最近 30 轮原文 / 跑命令⋯  「>」只搜命令  「#」只搜原文  Alt+↑↓ 翻命中',
               spellCheck: false,
               autoComplete: 'off',
               onChange: function (e) { setQuery(e.target.value); },
@@ -1725,7 +1738,7 @@
               h('span', null, 'Enter 执行'),
               h('span', null, 'Ctrl+Enter 导出本会话'),
               searchMeta && searchMeta.total
-                ? h('span', null, '本会话命中 ' + searchMeta.total)
+                ? h('span', null, '最近 ' + RECENT_TURNS + ' 轮内命中 ' + (searchMeta.total - (searchMeta.older || 0)) + (searchMeta.older ? '，更早 ' + searchMeta.older + ' 条不计入' : ''))
                 : null,
               h('span', null, '仅当前会话')))),
           toast ? h('div', { className: 'dshc-toast' }, toast) : null);
