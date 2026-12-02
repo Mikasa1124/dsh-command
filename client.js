@@ -1476,6 +1476,15 @@
           if (searchMeta && searchMeta.missing) return "没认出当前是哪个会话，切一下会话再试";
           if (searchMeta && searchMeta.mismatch) return '疑似搜错会话（宿主说实际是「' + String(searchMeta.actualTitle).slice(0, 16) + '」）';
           if (q.length === 1 && /[a-z0-9]/.test(q)) return "单个字母会命中一切，多打几个字";
+          // 索引是从头往后读的，最近的消息在文件末尾、最后才进索引。
+          // 顺序很关键：先看有没有结果，再看读没读完——会话一直在写，done 永远是 false。
+          if (searchMeta && !messages.length && !searchMeta.done) {
+            return '正在读原文 ' + (searchMeta.indexed || 0) + ' 条…';
+          }
+          if (searchMeta && searchMeta.total === 0) return '本会话里没有「' + q + '」';
+          if (searchMeta && searchMeta.older > 0 && !messages.length) {
+            return '最近 ' + RECENT_TURNS + ' 轮内没有，更早还有 ' + searchMeta.older + ' 条（不跳）';
+          }
           return '最近 ' + RECENT_TURNS + ' 轮里没有匹配';
         })();
 
@@ -1489,6 +1498,7 @@
           }
           var alive = true;
           var timer = 0;
+          var attempts = 0;
           function run() {
             var t0 = Date.now();
             loadCurrentSession().then(function (cur) {
@@ -1508,8 +1518,10 @@
                 });
                 // 会话判定失败时不要继续轮询：否则每 260ms 打一次宿主，还是空结果
                 if (res.sessionMissing || res.sessionMismatch) return;
-                // 索引还没跑完：继续吃，吃完再刷一次结果
-                if (!res.done) timer = setTimeout(run, 260);
+                // 只在「没结果且没读完」时继续轮询：会话一直在写，done 不会变 true；
+                // 已经有命中就直接用，否则每 260ms 打一次宿主、每次最多 1.5 秒。
+                attempts += 1;
+                if (!res.done && !res.hits.length && attempts < 6) timer = setTimeout(run, 260);
               });
             });
           }
@@ -1764,7 +1776,7 @@
               h('span', null, 'Enter 执行'),
               h('span', null, 'Ctrl+Enter 导出本会话'),
               searchMeta && searchMeta.total
-                ? h('span', null, '最近 ' + RECENT_TURNS + ' 轮内命中 ' + (searchMeta.total - (searchMeta.older || 0)) + (searchMeta.older ? '，更早 ' + searchMeta.older + ' 条不计入' : ''))
+                ? h('span', null, ((!searchMeta.done && !searchMeta.total) ? '读原文中 ' + (searchMeta.indexed || 0) + ' 条…' : '最近 ' + RECENT_TURNS + ' 轮内命中 ' + (searchMeta.total - (searchMeta.older || 0)) + (searchMeta.older ? '，更早 ' + searchMeta.older + ' 条不计入' : '')))
                 : null,
               h('span', null, '仅当前会话')))),
           toast ? h('div', { className: 'dshc-toast' }, toast) : null);

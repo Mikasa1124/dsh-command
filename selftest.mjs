@@ -290,10 +290,14 @@ check('client.js 当前会话优先按侧栏高亮识别', () => {
 });
 
 
-check('client.js 索引没跑完会自动续查', () => {
-  return client.includes('if (!res.done) timer = setTimeout(run, 260)') ? true : '没有续查逻辑';
+check('client.js 索引没读完时有界续查（有结果即停，最多 6 轮）', () => {
+  if (!client.includes('if (!res.done && !res.hits.length && attempts < 6) timer = setTimeout(run, 260);')) {
+    return '没有有界续查逻辑';
+  }
+  // 不能无条件续查：会话一直在写，done 永不为 true，会变成每 260ms 打一次宿主
+  if (/if \(!res\.done\) timer = setTimeout\(run, 260\);/.test(client)) return '仍有无条件续查';
+  return true;
 });
-
 check('client.js 不把会话 ID 之外的会话卷进来', () => {
   const bad = ['jumpToMessage', 'findSessionSearchInput'];
   const still = bad.filter((k) => client.includes(k));

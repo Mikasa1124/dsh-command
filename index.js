@@ -23,6 +23,10 @@ const ZSTD_MAGIC = [0x28, 0xb5, 0x2f, 0xfd];
 // 标题只需要文件开头一点点内容，别把 3MB 的会话整份解压
 const TITLE_SCAN_BYTES = 512 * 1024;
 const TITLE_MAX_CHARS = 90;
+/** 搜索时单次解析的预算：会话文件常有 10MB，4MB 一次要读三轮，
+ *  而最近的消息在文件末尾，最后才进索引——搜最近的内容会误报「没有」。 */
+const SEARCH_BUDGET = 32 * 1024 * 1024;
+
 /** 导出条数上限（数的是对话条数，不是 zstd 帧数）：一个会话一万条以上就该分段导出了。 */
 const EXPORT_MAX_FRAMES = 20000;
 /** 诊断日志轮转阈值：超过就转存一份，只保留一个备份。 */
@@ -452,7 +456,12 @@ function searchSession(sessionId, query, limit, budget, expectedTitle) {
     };
   }
 
-  const entry = advanceSession(item, budget == null ? 4 * 1024 * 1024 : budget);
+  // 单次请求内尽量读到末尾：最近的消息在文件末尾，没读到就等于「搜不到最近的内容」。
+  const readStart = Date.now();
+  let entry = advanceSession(item, budget == null ? 4 * 1024 * 1024 : budget);
+  while (!entry.done && Date.now() - readStart < 1500) {
+    entry = advanceSession(item, 32 * 1024 * 1024);
+  }
   const max = Math.min(Math.max(Number(limit) || 30, 1), 100);
   const total = entry.messages.length;
   const hits = [];
@@ -602,7 +611,7 @@ export function apply(ctx) {  diagLog({ ev: 'host-apply', pid: process.pid });
             url.searchParams.get('session') || '',
             clampQ(url.searchParams.get('q')),
             url.searchParams.get('limit') || 30,
-            undefined,
+            SEARCH_BUDGET,
             url.searchParams.get('t') || '',
           );
           return jsonResponse({ ...result, ms: Date.now() - started });
