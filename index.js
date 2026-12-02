@@ -299,10 +299,13 @@ function pushMessages(entry, text, fallbackTime) {
     if (!body) continue;
     const trimmed = String(body).trim();
     if (!trimmed) continue;
+    const body0 = trimmed.length > MSG_MAX_CHARS ? trimmed.slice(0, MSG_MAX_CHARS) : trimmed;
     entry.messages.push({
       role,
-      text: trimmed.length > MSG_MAX_CHARS ? trimmed.slice(0, MSG_MAX_CHARS) : trimmed,
-      lower: (trimmed.length > MSG_MAX_CHARS ? trimmed.slice(0, MSG_MAX_CHARS) : trimmed).toLowerCase(),
+      text: body0,
+      lower: body0.toLowerCase(),
+      // 去空白小写串：跨空格/换行的查询也能对上（原文没有空格，用户输入常带空格）
+      flat: body0.replace(/\s+/g, '').toLowerCase(),
       time: typeof evt.time === 'number' ? evt.time : fallbackTime,
     });
   }
@@ -429,6 +432,17 @@ function titlesAgree(expected, actual) {
   return b.indexOf(probe) >= 0 || a.indexOf(b.slice(0, 12)) >= 0;
 }
 
+/** 去空白串上的下标 → 原串下标。取片段要用原文，不能用在 flat 上算出来的位置。 */
+function flatToRaw(text, flatAt) {
+  let seen = -1;
+  for (let i = 0; i < text.length; i += 1) {
+    if (/\s/.test(text[i])) continue;
+    seen += 1;
+    if (seen === flatAt) return i;
+  }
+  return -1;
+}
+
 function searchSession(sessionId, query, limit, budget, expectedTitle) {
   const q = clampQ(query).toLowerCase();
   if (!q) return { hits: [], total: 0, indexed: 0, done: true };
@@ -465,13 +479,24 @@ function searchSession(sessionId, query, limit, budget, expectedTitle) {
   const max = Math.min(Math.max(Number(limit) || 30, 1), 100);
   const total = entry.messages.length;
   const hits = [];
+  // 查询也去掉空白：空格/换行差异不该影响命中
+  const qFlat = q.replace(/\s+/g, '');
   for (let i = 0; i < entry.messages.length; i += 1) {
     const m = entry.messages[i];
-    const at = m.lower.indexOf(q);
+    let at = m.lower.indexOf(q);
+    let span = q.length;
+    if (at < 0 && qFlat && m.flat) {
+      const flatAt = m.flat.indexOf(qFlat);
+      if (flatAt >= 0) {
+        at = flatToRaw(m.text, flatAt);
+        if (at < 0) continue;
+        span = qFlat.length;   // 原文里可能夹着空白，跨度按 flat 长度回推
+      }
+    }
     if (at < 0) continue;
     const NEEDLE_SPAN = 60; // 前后各 60 字符：短针孔会在别处重复命中
     const from = Math.max(0, at - NEEDLE_SPAN);
-    const to = Math.min(m.text.length, at + q.length + NEEDLE_SPAN);
+    const to = Math.min(m.text.length, at + span + NEEDLE_SPAN);
     hits.push({
       sessionId: entry.sessionId,
       ordinal: i + 1,
@@ -574,6 +599,7 @@ function diagAppend(entry) {
  * 这样不启动 DSH 也能验证「能不能从真实会话里读出标题」。
  */
 export const __test = {
+  flatToRaw,
   advanceSession,
   sessionIndex, listSessions, exportMarkdown, titleFromEvents, searchSession };
 

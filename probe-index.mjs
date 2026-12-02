@@ -38,6 +38,19 @@ function check(name, ok, detail) {
 }
 
 try {
+  // ── 空白无关：flat 串必须去掉空白，且 flat 下标能映射回原文
+  fs.writeFileSync(file, frame(evt('user/message', '会卡在dsh会话里的加载更早这里', 1)));
+  __test.sessionIndex.delete(file);
+  const e0 = __test.advanceSession(item(), null);
+  const m0 = e0.messages[0];
+  const target = '会卡在dsh会话里的加载更早这里';
+  check('索引为每条消息存了去空白的 flat 串', !!m0 && m0.flat === target.toLowerCase(),
+    m0 ? JSON.stringify(m0.flat) : '无消息');
+  const spacedQ = '会卡在 dsh 会话里的加载更早这里'.replace(/\s+/g, '').toLowerCase();
+  const flatAt = m0 ? m0.flat.indexOf(spacedQ) : -1;
+  const rawAt = flatAt >= 0 ? __test.flatToRaw(m0.text, flatAt) : -1;
+  check('带空格的查询在 flat 上能定位，并映射回原文下标 0', flatAt === 0 && rawAt === 0,
+    'flatAt=' + flatAt + ' rawAt=' + rawAt);
   // ── 第一帧：两条消息
   fs.writeFileSync(file, frame(evt('user/message', '第一句：插件怎么用', 1), evt('assistant/message', '第二句：按 Ctrl+Shift+P', 2)));
   __test.sessionIndex.clear();
