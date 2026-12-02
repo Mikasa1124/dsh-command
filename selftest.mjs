@@ -228,10 +228,12 @@ check('client.js 通过赋值读回探测可写的滚动容器', () => {
   const missing = need.filter((k) => !client.includes(k));
   return missing.length ? '缺 ' + missing.join(', ') : true;
 });
-check('client.js 跳转按整行压扁比对（针孔唯一）', () => {
-  const need = ['function squash', 'function topRows', 'function matchRowByKey', 'via: "row-match"', 'via: "row-paged"'];
-  const miss = need.filter((k) => !client.includes(k));
-  return miss.length === 0 ? true : '缺 ' + miss.join(', ');
+check('client.js 窗口化列表靠推动窗口找旧消息（DOM 只有 ~25 行）', () => {
+  if (!client.includes('async function walkBackForHit')) return '缺 walkBackForHit';
+  if (!client.includes('port.scrollTop = 0;')) return '缺归零请求更早一批';
+  if (!client.includes('row-window')) return '缺窗口内文本命中';
+  if (!client.includes('if (still >= 2) break;')) return '缺「推不动就收工」判定';
+  return true;
 });
 check('client.js 跳转不再拿原始 Markdown 逐字比渲染后的文本', () => {
   return client.includes('function normalizeText') && client.includes('needleChunks(hit.needle)') ? true : '还在逐字 indexOf';
@@ -404,8 +406,10 @@ check('client.js 会话判定改为打分取最优', () => {
   return true;
 });
 
-check('client.js 针孔过短时不空翻页', () => {
-  return client.includes('var canPage = key.length >= 8;') ? true : '缺 canPage 判断';
+check('client.js 动作出错不再静默（原来连日志都不留）', () => {
+  if (!client.includes('beacon("action-error"')) return '缺错误上报';
+  if (!client.includes('动作出错：')) return '缺错误提示';
+  return true;
 });
 
 check('client.js Alt+↑↓ 在空列表时不改 active', () => {

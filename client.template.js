@@ -711,6 +711,70 @@
   // 令牌递增后旧任务自己退出，只有最后发起的那个能落地。
   var jumpToken = 0;
 
+  /** 在窗口化列表里往历史方向走，边走边比对，直到出现目标或走到最早。
+   *  窗口化渲染下 DOM 只有视口附近二十来行，所以「翻页找文本」必须靠推动窗口，
+   *  而不是假设全量都已渲染。判据是首行文本或 scrollHeight 变了 = 窗口真的动了。 */
+  async function walkBackForHit(hit, key, myToken) {
+    var port = findScrollport() || conversationScroller();
+    if (!port) return { row: null, rounds: 0 };
+    var rounds = 0;
+    var still = 0;
+    var trace = [];
+    var chunks = needleChunks(hit.needle);
+
+    while (rounds < 120) {
+      if (myToken !== jumpToken) return { row: null, rounds: rounds, aborted: true, trace: trace };
+
+      var rows = topRows();
+      var row = matchRowByKey(key, rows);
+      if (row) return { row: row, rounds: rounds, via: "row-window", trace: trace };
+      var node = findTextNode(chunks);
+      if (node) {
+        var holder = rowOf(node);
+        if (holder) return { row: holder, rounds: rounds, via: "text-window", trace: trace };
+      }
+
+      var firstBefore = rows.length ? squash(rows[0].textContent).slice(0, 32) : "";
+      var shBefore = port.scrollHeight;
+      // 归零 = 请求更早的一批（窗口化列表把它当作「到达顶部」）
+      port.scrollTop = 0;
+      await sleep(50);
+
+      var changed = false;
+      for (var w = 0; w < 10; w += 1) {
+        var rows2 = topRows();
+        var firstNow = rows2.length ? squash(rows2[0].textContent).slice(0, 32) : "";
+        if (firstNow !== firstBefore || port.scrollHeight !== shBefore) { changed = true; break; }
+        await sleep(70);
+      }
+
+      if (!changed) {
+        // 滚动没推动窗口：试一次「加载更早」按钮
+        if (clickLoadEarlier()) {
+          await waitForGrowth(port, 500);
+          still = 0;
+        } else {
+          still += 1;
+        }
+      } else {
+        still = 0;
+      }
+
+      if (trace.length < 8) {
+        trace.push({
+          r: rounds,
+          first: firstBefore.slice(0, 12),
+          moved: changed,
+          sh: port.scrollHeight,
+          rows: rows.length,
+        });
+      }
+      if (still >= 2) break;
+      rounds += 1;
+    }
+    return { row: null, rounds: rounds, via: "exhausted", trace: trace };
+  }
+
   async function jumpToHit(hit, toastFn, quiet) {
     var myToken = (jumpToken += 1);
     var key = squash(hit.needle).slice(0, 120);
@@ -740,42 +804,24 @@
       return false;
     }
 
-    // 2) 往旧的方向翻页，每翻一次只检查新增出来的那批旧行
-    // 针孔压扁后不足 8 字符（例如整句都是符号、或消息极短）：
-    // 整行比对不可能命中，翻 80 轮页纯属浪费，直接走词块兜底。
-    var canPage = key.length >= 8;
-    var port = findScrollport() || scroller;
-    var content = null;
-    try { content = document.querySelector("[data-conversation-content]") || port; } catch (err) { content = port; }
-    var stall = 0;
-    var paged = 0;
-    for (var round = 0; canPage && round < 80 && stall < 2; round += 1) {
-      if (myToken !== jumpToken) { beacon("jump-aborted", { ordinal: hit.ordinal, round: round }); return false; }
-
-      var pivot = topRows()[0] || null;
-      port.scrollTop = 0;
-      await sleep(40);
-
-      var growMark = port.scrollHeight;
-      var clicked = clickLoadEarlier();
-      if (!clicked) {
-        // 没有「加载更早」了：已渲染的部分就是全部，收工
-        break;
-      }
-      paged += 1;
-      await waitForGrowth(content, 400);
-
-      var rowsNow = topRows();
-      var fresh = rowsBefore(rowsNow, pivot);
-      row = rowByOrdinal(hit.ordinal, hit.total, rowsNow) || matchRowByKey(key, fresh) || matchRowByKey(key, rowsNow);
-      if (row) {
-        await revealEl(row, toastFn, quiet, chunks, label);
-        beacon("jump-hit", { via: "row-paged", ordinal: hit.ordinal, rounds: paged, rows: rowsNow.length, total: hit.total, grew: port.scrollHeight > growMark });
-        return true;
-      }
-      if (port.scrollHeight === growMark) stall += 1; else stall = 0;
+    // 3) 窗口化列表：反复归零 scrollTop 把历史窗口一批批往前推，边推边比对
+    var walked = await walkBackForHit(hit, key, myToken);
+    if (walked.aborted) {
+      beacon("jump-aborted", { ordinal: hit.ordinal, round: walked.rounds });
+      return false;
     }
-
+    if (walked.row) {
+      await revealEl(walked.row, toastFn, quiet, chunks, label);
+      beacon("jump-hit", {
+        via: walked.via,
+        ordinal: hit.ordinal,
+        total: hit.total,
+        rounds: walked.rounds,
+        rows: topRows().length,
+        trace: walked.trace || [],
+      });
+      return true;
+    }
     // 3) 退路：词块 + 扫屏（chunks 已在函数开头算好）
     var node = findTextNode(chunks);
     if (node) {
@@ -789,6 +835,8 @@
 
     beacon("jump-miss", {
       reason: "key-not-found",
+      rounds: walked.rounds,
+      trace: walked.trace || [],
       ordinal: hit.ordinal,
       total: hit.total,
       rows: topRows().length,
@@ -796,7 +844,7 @@
       chunks: chunks,
       scrollHeight: scroller.scrollHeight,
     });
-    if (!quiet && toastFn) toastFn("翻遍了也没找到这条消息（页面上 " + topRows().length + " 行）");
+    if (!quiet && toastFn) toastFn("往回走了 " + walked.rounds + " 窗仍未命中（每窗约 " + topRows().length + " 行）");
     return false;
   }
 
@@ -1237,6 +1285,7 @@
 
         var actions = useMemo(builtinActions, []);
         var [messages, setMessages] = useState([]);
+        var [searchMeta, setSearchMeta] = useState(null);
         var hintText = (function () {
           var q = String(query || '').trim();
           if (searchMeta && searchMeta.missing) return "没认出当前是哪个会话，切一下会话再试";
@@ -1244,7 +1293,6 @@
           if (q.length === 1 && /[a-z0-9]/.test(q)) return "单个字母会命中一切，多打几个字";
           return '本会话里没有匹配的内容';
         })();
-        var [searchMeta, setSearchMeta] = useState(null);
 
         // 当前会话内查找：索引只在真正输入时建一次，之后每次按键都走缓存 + 80ms 防抖
         useEffect(function () {
@@ -1376,8 +1424,14 @@
             return;
           }
           if (typeof item.run === 'function') {
-            var out = item.run();
-            if (out && out.note) pushToast(out.note);
+            // 动作抛错原来会静默消失（连日志都没有），包一层把错因记下来
+            try {
+              var out = item.run();
+              if (out && out.note) pushToast(out.note);
+            } catch (err) {
+              beacon("action-error", { id: item.id, err: String((err && err.message) || err) });
+              pushToast("动作出错：" + String((err && err.message) || err).slice(0, 60));
+            }
             close();
             return;
           }
