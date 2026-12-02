@@ -228,11 +228,13 @@ check('client.js 通过赋值读回探测可写的滚动容器', () => {
   const missing = need.filter((k) => !client.includes(k));
   return missing.length ? '缺 ' + missing.join(', ') : true;
 });
-check('client.js 窗口化列表靠推动窗口找旧消息（DOM 只有 ~25 行）', () => {
+check('client.js 分页是往上追加：加载够数后按序号直取', () => {
   if (!client.includes('async function walkBackForHit')) return '缺 walkBackForHit';
-  if (!client.includes('port.scrollTop = 0;')) return '缺归零请求更早一批';
-  if (!client.includes('row-window')) return '缺窗口内文本命中';
-  if (!client.includes('if (still >= 2) break;')) return '缺「推不动就收工」判定';
+  if (!client.includes('function rowByOrdinalTail')) return '缺序号直取';
+  if (!client.includes('if (rows.length < total - ordinal + 1) return null;')) return '缺覆盖判断';
+  // 判据必须是「行数还在涨」，不能是单轮内变化（加载比一轮等待更久）
+  if (!client.includes('if (prevRows === rows.length) flat += 1;')) return '缺行数增长判据';
+  if (!client.includes('if (flat >= 14) break;')) return '缺收工判定';
   return true;
 });
 check('client.js 跳转不再拿原始 Markdown 逐字比渲染后的文本', () => {

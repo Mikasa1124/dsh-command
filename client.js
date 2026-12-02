@@ -835,6 +835,19 @@
   // 令牌递增后旧任务自己退出，只有最后发起的那个能落地。
   var jumpToken = 0;
 
+  /** 分页是「往上追加」：DOM 里的行是消息序列的最后一段，连续且按顺序。
+   *  所以只要加载行数够了，rows[ordinal-1] 就是目标，不用比文本。
+   *  取完再用 key 前缀验一下，防止宿主计数与 DOM 行数有偏差时认错。 */
+  function rowByOrdinalTail(ordinal, total, rows, key) {
+    if (!rows || !rows.length || !total || !ordinal) return null;
+    if (rows.length < total - ordinal + 1) return null;   // 还没加载到那一条
+    var cand = rows[ordinal - 1];
+    if (!cand) return null;
+    var prefix = String(key || "").slice(0, 16);
+    if (prefix && squashedRow(cand).indexOf(prefix) < 0) return null;
+    return cand;
+  }
+
   /** 严格文本搜索：只认最长的那个词块（且 ≥10 字），并要求它所在的行里还能找到 key 前缀。
    *  宽松版（任一词块命中）在长会话里几乎必然误命中，第 0 轮就能撞上无关段落。 */
   function strictTextRow(chunks, key) {
@@ -862,70 +875,50 @@
   /** 在窗口化列表里往历史方向走，边走边比对，直到出现目标或走到最早。
    *  窗口化渲染下 DOM 只有视口附近二十来行，所以「翻页找文本」必须靠推动窗口，
    *  而不是假设全量都已渲染。判据是首行文本或 scrollHeight 变了 = 窗口真的动了。 */
+  /** 持续往上加载，直到目标序号被覆盖，或连续多轮不再新增。
+   *  判据从「单轮内是否有变化」改成「行数是否还在涨」，因为加载一批比一轮的等待更久。
+   *  行数是尾部连续段，所以一旦够数就能按序号直取，不依赖文本匹配。 */
   async function walkBackForHit(hit, key, myToken, onProgress) {
     var port = findScrollport() || conversationScroller();
-    if (!port) return { row: null, rounds: 0 };
-    var rounds = 0;
-    var still = 0;
-    var trace = [];
-    var chunks = needleChunks(hit.needle);
+    if (!port) return { row: null, rounds: 0, via: "no-port" };
 
-    while (rounds < 120) {
+    var need = Math.max(0, (hit.total || 0) - (hit.ordinal || 0) + 1);
+    var rounds = 0;
+    var flat = 0;
+    var prevRows = -1;
+    var trace = [];
+
+    while (rounds < 400) {
       if (myToken !== jumpToken) return { row: null, rounds: rounds, aborted: true, trace: trace };
 
       var rows = topRows();
-      // 只认整行压扁比对：词块兜底是 OR 匹配，短词块会在无关文本上误命中
-      var row = matchRowByKey(key, rows);
-      if (row) return { row: row, rounds: rounds, via: "row-window", trace: trace };
 
-      var firstBefore = rows.length ? squash(rows[0].textContent).slice(0, 32) : "";
-      var shBefore = port.scrollHeight;
-      // 归零 = 请求更早的一批（窗口化列表把它当作「到达顶部」）
+      // a) 序号直取（够数就直接拿，最可靠）
+      var byOrdinal = rowByOrdinalTail(hit.ordinal, hit.total, rows, key);
+      if (byOrdinal) return { row: byOrdinal, rounds: rounds, via: "ordinal-tail", trace: trace, rows: rows.length };
+
+      // b) 整行压扁比对
+      var byKey = matchRowByKey(key, rows);
+      if (byKey) return { row: byKey, rounds: rounds, via: "row-window", trace: trace, rows: rows.length };
+
+      if (prevRows === rows.length) flat += 1;
+      else { flat = 0; prevRows = rows.length; }
+      if (flat >= 14) break;   // 连续 14 次没有新增：认定加载到头了
+
       port.scrollTop = 0;
-      await sleep(50);
-
-      var changed = false;
-      for (var w = 0; w < 10; w += 1) {
-        var rows2 = topRows();
-        var firstNow = rows2.length ? squash(rows2[0].textContent).slice(0, 32) : "";
-        if (firstNow !== firstBefore || port.scrollHeight !== shBefore) { changed = true; break; }
-        await sleep(70);
+      if (flat % 5 === 4) {
+        // scrollTop 偶尔不生效，用滚轮再补一记
+        wheelScroll(port, -Math.round((port.clientHeight || 600) * 0.9));
       }
+      await sleep(180);
 
-      if (!changed) {
-        // 赋值推不动窗口：先试合成滚轮（走应用自己的滚轮通路），再试「加载更早」按钮
-        var vhNow = port.clientHeight || 600;
-        wheelScroll(port, -Math.round(vhNow * 0.9));
-        await sleep(120);
-        var rows3 = topRows();
-        var first3 = rows3.length ? squash(rows3[0].textContent).slice(0, 32) : "";
-        if (first3 !== firstBefore || port.scrollHeight !== shBefore) {
-          changed = true;
-          still = 0;
-        } else if (clickLoadEarlier()) {
-          await waitForGrowth(port, 500);
-          still = 0;
-        } else {
-          still += 1;
-        }
-      } else {
-        still = 0;
-      }
-
-      if (trace.length < 8) {
-        trace.push({
-          r: rounds,
-          first: firstBefore.slice(0, 12),
-          moved: changed,
-          sh: port.scrollHeight,
-          rows: rows.length,
-        });
-      }
-      if (still >= 2) break;
       rounds += 1;
-      if (onProgress && rounds % 12 === 0) onProgress(rounds);
+      if (trace.length < 6) {
+        trace.push({ r: rounds, rows: rows.length, need: need, sh: port.scrollHeight, flat: flat });
+      }
+      if (onProgress && rounds % 20 === 0) onProgress(rounds, rows.length, need);
     }
-    return { row: null, rounds: rounds, via: "exhausted", trace: trace };
+    return { row: null, rounds: rounds, via: "exhausted", trace: trace, rows: topRows().length };
   }
 
   async function jumpToHit(hit, toastFn, quiet) {
@@ -958,8 +951,10 @@
     }
 
     // 3) 窗口化列表：反复归零 scrollTop 把历史窗口一批批往前推，边推边比对
-    var walked = await walkBackForHit(hit, key, myToken, function (n) {
-      if (!quiet && toastFn) toastFn("往回找第 " + n + " 窗…（目标第 " + hit.ordinal + " / " + hit.total + " 条）");
+    var walked = await walkBackForHit(hit, key, myToken, function (n, loaded, need) {
+      if (!quiet && toastFn) {
+        toastFn("加载历史 " + loaded + " / " + (need || "?") + " 条…（目标第 " + hit.ordinal + " 条）");
+      }
     });
     if (walked.aborted) {
       beacon("jump-aborted", { ordinal: hit.ordinal, round: walked.rounds });
