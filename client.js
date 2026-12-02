@@ -590,6 +590,17 @@
     return fetch(url, { headers: { accept: "application/json" } })
       .then(function (res) { return res.json(); })
       .then(function (data) {
+        // 会话识别失败时宿主返回空数组。只搜最近 30 轮本来就用不到会话 id，
+        // 所以这里退化成「不指定会话」，让宿主自己取最新的那个文件。
+        if (data && (data.sessionMissing || data.sessionMismatch) && sessionId) {
+          var bare = SEARCH_API + "?q=" + encodeURIComponent(q) + "&limit=200";
+          return fetch(bare, { headers: { accept: "application/json" } })
+            .then(function (r2) { return r2.json(); })
+            .then(function (d2) { d2.fallback = true; return d2; });
+        }
+        return data;
+      })
+      .then(function (data) {
         var all = (data && data.hits) || [];
         // 注意：响应的 total 是「命中条数」，indexed 才是「消息总数」。
         // 每条命中自带的 total 也是消息总数，与 ordinal 同一基准，优先用它。
@@ -618,6 +629,7 @@
           done: data.done !== false,
           sessionMissing: !!data.sessionMissing,
           sessionMismatch: !!data.sessionMismatch,
+          fallback: !!data.fallback,
           actualTitle: data.actualTitle || "",
         };
       })
@@ -1475,6 +1487,7 @@
           var q = String(query || '').trim();
           if (searchMeta && searchMeta.missing) return "没认出当前是哪个会话，切一下会话再试";
           if (searchMeta && searchMeta.mismatch) return '疑似搜错会话（宿主说实际是「' + String(searchMeta.actualTitle).slice(0, 16) + '」）';
+          if (searchMeta && searchMeta.fallback) return '没认出当前会话，按最新会话搜的';
           if (q.length === 1 && /[a-z0-9]/.test(q)) return "单个字母会命中一切，多打几个字";
           // 索引是从头往后读的，最近的消息在文件末尾、最后才进索引。
           // 顺序很关键：先看有没有结果，再看读没读完——会话一直在写，done 永远是 false。
@@ -1506,6 +1519,21 @@
               return searchHistory(cur && cur.id, parsed.q).then(function (res) {
                 if (!alive) return;
                 setMessages(res.hits);
+                // 每次搜索都留真实数字：以后出问题不用再猜是哪一环
+                beacon("search-ok", {
+                  q: String(parsed.q).slice(0, 24),
+                  hits: res.hits.length,
+                  total: res.total,
+                  older: res.older || 0,
+                  indexed: res.indexed,
+                  done: !!res.done,
+                  missing: !!res.sessionMissing,
+                  mismatch: !!res.sessionMismatch,
+                  fallback: !!res.fallback,
+                  attempts: attempts + 1,
+                  ms: Date.now() - t0,
+                  sid: String((cur && cur.id) || "").slice(-8),
+                });
                 setSearchMeta({
                   older: res.older || 0,
                   total: res.total,
@@ -1514,6 +1542,7 @@
                   missing: res.sessionMissing,
                   mismatch: res.sessionMismatch,
                   actualTitle: res.actualTitle,
+                  fallback: !!res.fallback,
                   ms: Date.now() - t0,
                 });
                 // 会话判定失败时不要继续轮询：否则每 260ms 打一次宿主，还是空结果
