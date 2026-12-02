@@ -234,6 +234,75 @@
       },
 
       {
+        id: 'act-jump-probe',
+        kind: 'action',
+        label: '跳转自检',
+        detail: '一次问完：谁能滚、谁的 scrollTop 会被钳',
+        aliases: ['tzjc', 'jumpprobe'],
+        run: function () {
+          var vh = window.innerHeight || 900;
+          var rows = topRows();
+          var target = lastJumpEl && lastJumpEl.isConnected ? lastJumpEl : rows[Math.floor(rows.length / 2)];
+          if (!target) return { note: '对话区里没有行，先打开一个有消息的会话' };
+          var rect = target.getBoundingClientRect();
+          var chain = [];
+          var el = target;
+          var depth = 0;
+          while (el && el !== document.documentElement && depth < 14) {
+            var cs = null;
+            try { cs = window.getComputedStyle(el); } catch (err) { cs = null; }
+            var canOverflow = cs ? cs.overflowY : '?';
+            var before = el.scrollTop;
+            var small = -1;
+            var big = -1;
+            try {
+              el.scrollTop = before + 200;
+              small = Math.round(el.scrollTop - before);
+              // 关键实验：一次跳很远，看会不会被钳回
+              el.scrollTop = Math.max(0, el.scrollHeight - el.clientHeight - 2000);
+              big = Math.round(el.scrollTop);
+              el.scrollTop = before;
+            } catch (err) { /* ignore */ }
+            chain.push({
+              d: depth,
+              tag: el.tagName,
+              cls: String(el.className || '').slice(0, 26),
+              ov: String(canOverflow || '-').slice(0, 10),
+              sh: el.scrollHeight,
+              ch: el.clientHeight,
+              st: Math.round(before),
+              small: small,
+              big: big,
+              attr: el.hasAttribute && el.hasAttribute('data-conversation-scroll') ? 'SCROLL' : '',
+            });
+            el = el.parentElement;
+            depth += 1;
+          }
+          var focus = focusBoxInRow(target, needleChunks(String(target.textContent || '').slice(0, 200)));
+          var host = null;
+          try { host = document.querySelector('[data-conversation-scroll]'); } catch (err) { host = null; }
+          var body = findScrollport();
+          beacon('jump-probe', {
+            vh: vh,
+            rows: rows.length,
+            rowTop: Math.round(rect.top),
+            rowHeight: Math.round(rect.height),
+            ratio: Math.round(viewportInfo(target).ratio * 100) / 100,
+            isInView: isInView(target),
+            hasFocus: !!focus,
+            hostIsBody: !!(host && body && host === body),
+            bodyCls: body ? String(body.className || '').slice(0, 24) : 'none',
+            chain: chain,
+          });
+          var rolled = chain.filter(function (c) { return c.small > 0; });
+          var clamped = chain.filter(function (c) { return c.small > 0 && c.big >= 0 && c.big < c.sh - c.ch - 1800; });
+          return {
+            note: '可滚 ' + rolled.length + ' 层，其中 ' + clamped.length + ' 层大跳被钳；行高 ' + Math.round(rect.height) + '/' + vh + '，片段' + (focus ? '已定位' : '未定位'),
+          };
+        },
+      },
+
+      {
         id: 'act-scroll-diag',
         kind: 'action',
         label: '诊断滚动',
@@ -1148,11 +1217,15 @@
    *  chunks/label 由 jumpToHit 传进来：chunks 用来在行内定位命中片段的精确矩形，
    *  label 写在黄框上让你能核对该不该是这个。
    *  文案判断看「实际是否可见」，不是看用了哪种滚动手段。 */
+  /** 最近一次跳转的目标行：自检拿它当样本，省掉「先搜一次再诊断」。 */
+  var lastJumpEl = null;
+
   async function revealEl(el, toastFn, quiet, chunks, label) {
     if (!el || !el.isConnected) {
       if (toastFn) toastFn("那句话已经不在页面上了，再搜一次");
       return false;
     }
+    lastJumpEl = el;
     var how = await scrollElementIntoView(el);
     await sleep(60);
 

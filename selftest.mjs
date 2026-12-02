@@ -464,5 +464,15 @@ check('client.js 提示文案按实际可见性，不再按滚动手段', () => 
   return true;
 });
 
+check('client.js 有「跳转自检」动作，一次问完谁能滚、谁会钳 scrollTop', () => {
+  if (!client.includes("id: 'act-jump-probe'")) return '缺动作';
+  if (!client.includes('var lastJumpEl = null;')) return '缺 lastJumpEl';
+  if (!client.includes("beacon('jump-probe'")) return '缺上报';
+  // 关键实验：小跳 200px 与大跳到 near-bottom 都要量
+  if (!client.includes('small = Math.round(el.scrollTop - before);')) return '缺小跳探测';
+  if (!client.includes('big = Math.round(el.scrollTop);')) return '缺大跳探测';
+  return true;
+});
+
 console.log('\n' + (failures.length ? '失败 ' + failures.length + ' 项：\n  ' + failures.join('\n  ') : '全部通过 (' + pass + ' 项)'));
 process.exit(failures.length ? 1 : 0);
