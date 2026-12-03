@@ -575,6 +575,28 @@
   }
 
   /** 顶层行元素：去掉互相嵌套的重复项，按 DOM 顺序（旧 → 新）。 */
+  /** DSH 改版时会先坏在这里：选择器对不上、滚动层找不到。
+   *  与其让人看到一句「跳转失败」，不如说清哪个环节对不上，好让对方直接贴进 issue。 */
+  function domReport() {
+    var box = null;
+    try { box = conversationScroller(); } catch (err) { box = null; }
+    var rows = 0;
+    try { rows = box ? box.querySelectorAll(ROW_SELECTOR).length : 0; } catch (err) { rows = 0; }
+    var port = null;
+    try { port = findScrollport(); } catch (err) { port = null; }
+    var missing = [];
+    if (!box) missing.push("会话容器 [class*=conversationScroller]");
+    if (box && !rows) missing.push("消息行 " + ROW_SELECTOR.slice(0, 40));
+    if (!port) missing.push("滚动层（scrollHeight > clientHeight 的可写容器）");
+    return { ok:missing.length === 0, rows:rows, port: port ? String(port.className || "").slice(0, 30) : "", missing:missing };
+  }
+
+  function domHintText() {
+    var r = domReport();
+    if (r.ok) return "";
+    return "。页面结构对不上（缺 " + r.missing.join(" / ") + "，行数 " + r.rows + "），大概是 DSH 改版了，请带上这句反馈";
+  }
+
   function topRows() {
     var box = conversationScroller();
     var out = [];
@@ -979,8 +1001,8 @@
     }
 
     if (!scroller) {
-      beacon("jump-miss", { reason: "no-scroller", key: key.slice(0, 40) });
-      if (!quiet && toastFn) toastFn("没找到可滚动的对话区");
+      beacon("jump-miss", { reason: "no-scroller", key: key.slice(0, 40), dom: domReport() });
+      if (!quiet && toastFn) toastFn("没找到可滚动的对话区" + domHintText());
       return false;
     }
 

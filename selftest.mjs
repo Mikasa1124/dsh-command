@@ -579,6 +579,10 @@ check('index.js windowStart 按用户提问数算（轮 != 2 条消息）', () =
   if (!host.includes('recentTurns: RECENT_TURNS')) return '宿主没把生效轮数回给客户端';
   if (!client.includes('function syncRecentTurns')) return '客户端没接收宿主轮数';
   if (!client.includes('function slowHint')) return '缺变慢提示';
+  // DOM 改版时的自检与明确报错：只弹「跳转失败」没法定位问题
+  if (!client.includes('function domReport')) return '缺 DOM 自检';
+  if (!client.includes('function domHintText')) return '缺 DOM 不兼容提示';
+  if (!client.includes('+ domHintText()')) return 'domHintText 变成死代码';
   if (!client.includes("+ slowHint()")) return 'slowHint 又变成死代码';
   if (!host.includes("if (entry.messages[i].role === 'user' && !isMetaUser(entry.messages[i].text)) {")) return '没排除元数据消息';
   // 元数据也是 user/message，不排除会让轮数翻倍（实测一次问答被拆成元数据+提问两条）
