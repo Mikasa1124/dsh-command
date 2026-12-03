@@ -80,7 +80,7 @@ Ctrl+Shift+P  ──────────────────────
 
 ## 装法
 
-把整个目录放进 profile 的 `node_modules`，并让 `cordis.patch.yml` 插进插件图：
+把整个目录放进 profile 的 `node_modules`，并让它的 `dsh.bundle.patch` 把插件插进插件图：
 
 ```
 ~/.dsh/profiles/desktop/node_modules/dsh-command/
@@ -103,6 +103,19 @@ Error: desktop welcome: Web authentication failed
 表现就是「DSH 打不开了」，而且看起来像是插件的问题。这不是本插件抛的异常（本插件宿主每次都正常 `host-routes-ready`），但覆盖动作是触发器。
 
 所以 `sync.cjs` 现在是硬拦截：检测到应用在跑会直接退出（退出码 2），提示先完全退出。确实要强行覆盖就加 `--force`，覆盖完立刻整机重启。只想体检不写文件用 `--check`。
+
+### 插件「消失」了？先看 bundles
+
+DSH 的插件树只从 profile 的 `dsh.profile.bundles` 组装（`dsh-app-boot/lib/index.js`：先按顺序应用各 bundle 的 `dsh.bundle.patch`，再叠用户 patch 层）。**文件在 `node_modules` 里、依赖也声明了，只要不在 bundles 里就不会加载。**
+
+DSH 自带的恢复流程 `sanitizeProfile()` 会把这个列表重置成调用方给的那几个包——第三方插件会被一起摘掉，看起来像"插件没了"，其实是开关被关了。三个文件（`cordis.yml`、`cordis.patch.yml`、`package.json`）都还在原地。
+
+```
+node enable.cjs --check   # 只诊断：哪些包已安装却没启用
+node enable.cjs           # 复原（应用在跑会拒绝，退出码 2）
+```
+
+判断依据不是写死的名单，而是 DSH 自己的安装规则：依赖里有、且 `package.json` 声明了 `dsh.bundle.patch`、且 patch 文件存在 → 就该在 bundles 里。写回前会留 `package.json.bak-enable-<时间戳>`。
 
 ## 动作一览
 
