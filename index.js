@@ -443,6 +443,8 @@ function isMetaUser(text) {
   if (/^Current runtime context\b/.test(t)) return true;
   if (/^Time sampled while preparing turn\b/.test(t)) return true;
   if (/^Image "[^"]+" \(sha256:/.test(t)) return true;
+  // 上下文压缩时 DSH 会把摘要作为一条 user/message 插进记录，它不是用户的提问
+  if (/^This is an automatically generated checkpoint\b/.test(t)) return true;
   return false;
 }
 
@@ -532,6 +534,24 @@ function searchSession(sessionId, query, limit, budget, expectedTitle) {
       if (userSeen === RECENT_TURNS) { windowStart = i + 1; break; }
     }
   }
+  // 「轮」才是人说话的计量单位：一轮 = 1 条真实提问 + 它后面的所有回复分片。
+  // 但 DOM 是一行一条消息，序号（条）仍是定位依据，所以两边都算，界面显示轮、跳转用条。
+  const turnNo = new Array(entry.messages.length + 2).fill(0);
+  const segNo = new Array(entry.messages.length + 2).fill(0);
+  let tn = 0;
+  let seg = 0;
+  for (let i = Math.max(0, windowStart - 1); i < entry.messages.length; i += 1) {
+    const m = entry.messages[i];
+    if (m.role === 'user' && !isMetaUser(m.text)) { tn += 1; seg = 1; } else { seg += 1; }
+    turnNo[i + 1] = tn;
+    segNo[i + 1] = seg;
+  }
+  const turnCount = tn || userSeen;
+  for (const h of hits) {
+    h.turn = turnNo[h.ordinal] || 0;
+    h.seg = segNo[h.ordinal] || 0;
+    h.turnCount = turnCount;
+  }
   return {
     hits: hits.slice(0, max),
     total: hits.length,
@@ -540,6 +560,7 @@ function searchSession(sessionId, query, limit, budget, expectedTitle) {
     sessionId: entry.sessionId,
     windowStart,
     turns: userSeen,
+    turnCount,
     metaUsers: entry.messages.filter((m) => m.role === 'user' && isMetaUser(m.text)).length,
   };
 }

@@ -633,7 +633,7 @@
               id: "hit-" + i + "-" + hit.ordinal,
               kind: "message",
               label: hit.snippet,
-              detail: (hit.role === "user" ? "你" : "助手") + " · 第 " + hit.ordinal + " / " + hit.total + " 条",
+              detail: (hit.role === "user" ? "你" : "助手") + " · " + turnLabel(hit),
               hit: Object.assign({}, hit, { windowStart: cutoff + 1 }),
             };
           }),
@@ -716,6 +716,20 @@
     var text = squash(raw);
     rowTextCache.set(el, { len: raw.length, text: text });
     return text;
+  }
+
+  /** 给人看的定位标签，以「轮」为单位。
+   *  一轮 = 1 次真实提问 + 它后面的所有回复分片（实测中位 8 条、平均 13.9 条），
+   *  所以「第 2213 / 2787 条」对人毫无意义，「第 18 / 30 轮」才有。
+   *  宿主给 hit.turn（窗口内第几轮，30 = 最新）、hit.turnCount、hit.seg（该轮第几段）。 */
+  function turnLabel(hit) {
+    if (!hit) return "";
+    if (hit.turn > 0) {
+      var text = "第 " + hit.turn + " / " + (hit.turnCount || RECENT_TURNS) + " 轮";
+      if (hit.seg > 1) text += "·该轮第 " + hit.seg + " 段";
+      return text;
+    }
+    return "第 " + hit.ordinal + " / " + hit.total + " 条";
   }
 
   /** 按序号取行：页面行数与宿主总条数一致时，序号就是最可靠的定位依据。
@@ -955,8 +969,8 @@
     // 兜底：这条命中比窗口还旧（列表过滤没拦住时），直接说清楚，别去磨加载
     var winStart = hit.windowStart || 1;
     if (hit.total && hit.ordinal < winStart) {
-      if (!quiet && toastFn) toastFn("第 " + hit.ordinal + " 条在更早的位置，已超出快速定位范围（只跳最近 30 轮）");
-      beacon("jump-skip", { ordinal: hit.ordinal, total: hit.total, need: need, reason: "out-of-window" });
+      if (!quiet && toastFn) toastFn(turnLabel(hit) + " 在更早的位置，已超出快速定位范围（只跳最近 " + RECENT_TURNS + " 轮）");
+      beacon("jump-skip", { ordinal: hit.ordinal, total: hit.total, turn: hit.turn, need: need, reason: "out-of-window" });
       return false;
     }
     // 30 轮最远可能两百多条消息，按每批约 15 行留足余量
@@ -1025,7 +1039,7 @@
     var myToken = (jumpToken += 1);
     var key = squash(hit.needle).slice(0, 120);
     var chunks = needleChunks(hit.needle);
-    var label = "第 " + hit.ordinal + " / " + hit.total + " 条";
+    var label = turnLabel(hit);
     var scroller = conversationScroller();
 
     // 1) 先按序号：页面行数 == 总条数时，rows[ordinal-1] 就是它
@@ -1053,7 +1067,7 @@
     // 3) 窗口化列表：反复归零 scrollTop 把历史窗口一批批往前推，边推边比对
     var walked = await walkBackForHit(hit, key, myToken, function (n, loaded, need) {
       if (!quiet && toastFn) {
-        toastFn("加载历史 " + loaded + " / " + (need || "?") + " 条…（目标第 " + hit.ordinal + " 条）");
+        toastFn("加载历史 " + loaded + " / " + (need || "?") + " 条…（目标 " + turnLabel(hit) + "）");
       }
     });
     if (walked.aborted) {
@@ -1095,7 +1109,7 @@
     });
     if (!quiet && toastFn) {
       if (walked.via === "exhausted") {
-        toastFn("已经翻到本会话最早处，第 " + hit.ordinal + " 条仍在更早之前");
+        toastFn("已经翻到本会话最早处，" + turnLabel(hit) + " 仍在更早之前");
       } else if (walked.via === "time-cap") {
         toastFn("翻历史超过 8 秒，先停下（已加载 " + (walked.loads || 0) + " 批）——命中在图里更早的位置");
       } else if (walked.via === "load-cap") {
@@ -1459,7 +1473,7 @@
       if (landed) {
         toastFn((label ? label + " · " : "") + (head || "已定位"));
       } else {
-        toastFn("找到第 " + (label || "目标") + " 条，但没能滚进可视区");
+        toastFn("找到了 " + (label || "目标") + "，但没能滚进可视区");
       }
     }
     return true;

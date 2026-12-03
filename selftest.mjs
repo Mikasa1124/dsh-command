@@ -245,6 +245,15 @@ check('client.js 分页是往上追加：加载够数后按序号直取', () => 
   if (client.includes('var reachable = rows.length + MAX_LOADS * 20;')) return '还在用消息数比行数的假判据';
   return true;
 });
+check('命中按「轮」标注：一轮 = 1 次提问 + 它后面的所有回复分片', () => {
+  if (!host.includes('h.turn = turnNo[h.ordinal] || 0;')) return 'host 没给命中标轮号';
+  if (!host.includes('h.seg = segNo[h.ordinal] || 0;')) return 'host 没给命中标段号';
+  if (!host.includes('turnCount')) return 'host 没回 turnCount';
+  if (!client.includes('function turnLabel(hit)')) return 'client 缺 turnLabel';
+  if (!client.includes('" · " + turnLabel(hit)')) return '结果行没用 turnLabel';
+  if (!client.includes('var label = turnLabel(hit);')) return '跳转标签没用 turnLabel';
+  return true;
+});
 check('client.js 跳转不再拿原始 Markdown 逐字比渲染后的文本', () => {
   return client.includes('function normalizeText') && client.includes('needleChunks(hit.needle)') ? true : '还在逐字 indexOf';
 });
@@ -286,8 +295,11 @@ check('client.js 支持 > / # 前缀过滤', () => {
   const miss = need.filter((k) => !client.includes(k));
   return miss.length === 0 ? true : '缺 ' + miss.join(', ');
 });
-check('client.js 命中带「第 N / M 条」坐标', () => {
-  return client.includes('" · 第 " + hit.ordinal + " / " + hit.total') ? true : '没有消息坐标';
+check('client.js 命中显示「第 N / M 轮」而不是消息条数', () => {
+  // 人按轮说话（实测中位 8 条/轮），条数是实现细节，只留在调试日志里
+  if (client.includes('" · 第 " + hit.ordinal + " / " + hit.total')) return '还在把条数当坐标显示给用户';
+  if (!client.includes('"第 " + hit.turn + " / " + (hit.turnCount || RECENT_TURNS) + " 轮"')) return '没按轮显示';
+  return true;
 });
 check('client.js 当前会话优先按侧栏高亮识别', () => {
   const need = ['function detectActiveSession', 'aria-current'];
