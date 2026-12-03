@@ -180,6 +180,24 @@ node restore-llm.cjs           # 写回（运行中会拒绝）
 | `诊断滚动` | 列出候选滚动容器 + 「赋值能否读回」，判断谁真的能滚 |
 | `/plan` `/goal` `/export` `/file` | 斜杠命令直通 |
 
+## 能调什么
+
+窗口轮数默认 **30**，可改（5–200）。在 profile 的 `cordis.patch.yml` 里给插件加 `config`：
+
+```yaml
+- insert:
+    - id: dsh-command
+      name: 'dsh-command'
+      config:
+        recentTurns: 60
+```
+
+> **轮数越大越慢。** 窗口按轮数扩宽，跳转时还要多翻几次「加载更早」，落地更慢。
+> 超过 60 轮，两处「没有匹配」提示后面会直接说明「已设 N 轮，轮数越大跳转越慢」。
+> 实测本会话 30 轮 = 464 条消息；200 轮会宽到近 3000 条。
+
+配置只在**启动时**读一次（热改容易让宿主和客户端两头不同步），改完重启 DSH。
+
 ## 开发自检
 
 > 下面这些 `sync.cjs` / `enable.cjs` / `restore-llm.cjs` / `set-default-model.cjs` / `install-when-closed.mjs`
