@@ -92,6 +92,18 @@ Ctrl+Shift+P  ──────────────────────
 
 改完文件**必须整机重启**，只刷页面不行：插件包按 `?rev=` 走版本化 URL，rev 对不上的包会被直接拒掉，报 `web boot: 1 entry did not activate`。
 
+### 同步前一定先退出应用
+
+**DSH 运行中不要去覆盖 `node_modules/dsh-command/` 里的文件。** 这些文件被监视，一改就触发插件树热重载；而内置的 `dsh-desktop-host` 重载路径有 bug——它会在已经销毁的 context 上继续 `ctx.plugin()`，抛 `CordisError: cannot create effect on inactive context`（`INACTIVE_EFFECT`），宿主进程直接死掉。之后每次启动都卡在：
+
+```
+Error: desktop welcome: Web authentication failed
+```
+
+表现就是「DSH 打不开了」，而且看起来像是插件的问题。这不是本插件抛的异常（本插件宿主每次都正常 `host-routes-ready`），但覆盖动作是触发器。
+
+所以 `sync.cjs` 现在是硬拦截：检测到应用在跑会直接退出（退出码 2），提示先完全退出。确实要强行覆盖就加 `--force`，覆盖完立刻整机重启。只想体检不写文件用 `--check`。
+
 ## 动作一览
 
 | 输入 | 做什么 |
@@ -113,8 +125,9 @@ Ctrl+Shift+P  ──────────────────────
 
 ```
 node build.cjs      # core.js 内联进模板，产出 client.js，带语法检查
-node selftest.mjs   # 54 项断言：匹配器、宿主解码、符号完整性（防 ReferenceError）
-node sync.cjs       # 同步到 profile，打印 sha1；检测到应用在跑会警告「必须重启」
+node selftest.mjs   # 87 项断言：匹配器、宿主解码、符号完整性（防 ReferenceError）
+node sync.cjs --check   # 只体检不写文件：比对 sha1、校验 JSON/YAML 没坏
+node sync.cjs       # 同步到 profile；应用在跑会拒绝（退出码 2），须先完全退出
 node probe-load.cjs client.js   # 离线假浏览器里跑一遍注册 + factory + apply
 node probe-core.mjs             # 匹配器边界：中文子序列、别名、乱码、超长、空白偏移
 node probe-index.mjs            # 索引行为：追加写入不重建、文件变小才重建、LRU 上限
