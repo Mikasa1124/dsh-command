@@ -232,11 +232,17 @@ check('client.js 分页是往上追加：加载够数后按序号直取', () => 
   if (!client.includes('async function walkBackForHit')) return '缺 walkBackForHit';
   if (!client.includes('function rowByOrdinalTail')) return '缺序号直取';
   if (!client.includes('if (rows.length < total - ordinal + 1) return null;')) return '缺覆盖判断';
-  // 不允许无限触发「加载更早」：先到最新端，最多再加载 4 批，目标太旧就直接认输
+  // rows 是尾部切片，局部下标 = ordinal - (total - L + 1)；写成 ordinal-1 只会在 L===total 时对
+  if (!client.includes('var idx = ordinal - (total - rows.length + 1);')) return '序号直取的局部下标算错（尾部切片）';
+  if (client.includes('var cand = rows[ordinal - 1];')) return '仍在用 rows[ordinal-1]，切片下标必错';
+  // 不允许无限触发「加载更早」：先到最新端，最多再加载 40 批
   if (!client.includes('try { port.scrollTop = port.scrollHeight; } catch (err)')) return '缺先滚到最新端';
   if (!client.includes('var MAX_LOADS = 40;')) return '缺加载批数上限';
-  if (!client.includes('if (need > reachable) {')) return '缺「目标太旧就放弃」判定';
-  if (!client.includes('via: "too-old"')) return '缺 too-old 分支';
+  // 放弃条件只能是「批数用完」或「连续两批没有新行」，
+  // 不能用 need(消息数) 比 reachable(行数)——单位不同，会假报 too-old（loads=0 就放弃）
+  if (!client.includes('via: "exhausted"')) return '缺「到最早处」判定';
+  if (!client.includes('if (flat >= 2) {')) return '缺连续两批无新增就收手';
+  if (client.includes('var reachable = rows.length + MAX_LOADS * 20;')) return '还在用消息数比行数的假判据';
   return true;
 });
 check('client.js 跳转不再拿原始 Markdown 逐字比渲染后的文本', () => {

@@ -770,15 +770,23 @@
   var jumpToken = 0;
 
   /** 分页是「往上追加」：DOM 里的行是消息序列的最后一段，连续且按顺序。
-   *  所以只要加载行数够了，rows[ordinal-1] 就是目标，不用比文本。
-   *  取完再用 key 前缀验一下，防止宿主计数与 DOM 行数有偏差时认错。 */
+   *  但 rows 是**尾部切片**，不是全量——切片覆盖第 total-L+1 … total 条。
+   *  所以局部下标必须是 ordinal - (total - L + 1)，不是 ordinal-1。
+   *  旧写法只在 L === total 时才碰巧正确；其余情况取到 undefined → 返回 null →
+   *  永远退化到纯文本比对，日志里的 key-not-found 一大批就是这么产生的。 */
+  var lastOrdinalIndex = -1;
+
   function rowByOrdinalTail(ordinal, total, rows, key) {
+    lastOrdinalIndex = -1;
     if (!rows || !rows.length || !total || !ordinal) return null;
     if (rows.length < total - ordinal + 1) return null;   // 还没加载到那一条
-    var cand = rows[ordinal - 1];
+    var idx = ordinal - (total - rows.length + 1);
+    if (idx < 0 || idx >= rows.length) return null;
+    var cand = rows[idx];
     if (!cand) return null;
     var prefix = String(key || "").slice(0, 16);
     if (prefix && squashedRow(cand).indexOf(prefix) < 0) return null;
+    lastOrdinalIndex = idx;
     return cand;
   }
 
@@ -829,8 +837,11 @@
     }
     // 30 轮最远可能两百多条消息，按每批约 15 行留足余量
     var MAX_LOADS = 40;
+    // 40 批 × 每批最多 600ms 等待 = 最坏 24 秒，比「跳不动」更糟。给个总时间预算。
+    var deadline = Date.now() + 8000;
     var loads = 0;
     var rounds = 0;
+    var flat = 0;
     var trace = [];
 
     // 1) 先到最新端：这一步不触发加载，只把尾部渲染出来
@@ -848,15 +859,17 @@
       var byKey = matchRowByKey(key, rows);
       if (byKey) return { row: byKey, rounds: rounds, loads: loads, via: "row-window", trace: trace, rows: rows.length };
 
-      // 2) 目标太旧：现有行数 + 4 批最多约 20 行/批 也覆盖不到，立刻认输，别磨加载
-      var reachable = rows.length + MAX_LOADS * 20;
-      if (need > reachable) {
-        trace.push({ r: rounds, rows: rows.length, need: need, reachable: reachable });
-        return { row: null, rounds: rounds, loads: loads, via: "too-old", trace: trace, rows: rows.length };
-      }
+      // 2) 只按两个硬条件收手：批数上限、或真的没得加载了。
+      //    旧版这里拿 need（消息条数）跟 rows.length + MAX_LOADS*20（DOM 行数）比，
+      //    单位根本不是一回事：20 行 + 4 批 = 100 就把 need=107 判成 too-old，
+      //    实际才加载了 0 批。日志里 reason=too-old loads=0 就是这么假报出来的。
       if (loads >= MAX_LOADS) {
         trace.push({ r: rounds, rows: rows.length, need: need, loads: loads });
         return { row: null, rounds: rounds, loads: loads, via: "load-cap", trace: trace, rows: rows.length };
+      }
+      if (Date.now() > deadline) {
+        trace.push({ r: rounds, rows: rows.length, need: need, loads: loads, ms: 8000 });
+        return { row: null, rounds: rounds, loads: loads, via: "time-cap", trace: trace, rows: rows.length };
       }
 
       // 3) 才允许加载一批「更早」；行数一涨就立刻下一批，不再固定等 260ms
@@ -868,8 +881,19 @@
         await sleep(60);
         if (topRows().length > rowsBefore) break;
       }
-      if (trace.length < 6) trace.push({ r: rounds, rows: topRows().length, need: need, loads: loads });
-      if (onProgress) onProgress(loads, topRows().length, need);
+      var rowsAfter = topRows().length;
+      if (trace.length < 6) trace.push({ r: rounds, rows: rowsAfter, need: need, loads: loads });
+      // 连续两批都没有新行 = 已经到会话最早处，再推也没用
+      if (rowsAfter <= rowsBefore) {
+        flat += 1;
+        if (flat >= 2) {
+          trace.push({ r: rounds, exhausted: true, rows: rowsAfter, need: need, loads: loads });
+          return { row: null, rounds: rounds, loads: loads, via: "exhausted", trace: trace, rows: rowsAfter };
+        }
+      } else {
+        flat = 0;
+      }
+      if (onProgress) onProgress(loads, rowsAfter, need);
     }
   }
 
@@ -920,6 +944,7 @@
         total: hit.total,
         rounds: walked.rounds,
         rows: topRows().length,
+        idx: lastOrdinalIndex,
         trace: walked.trace || [],
       });
       return true;
@@ -945,8 +970,10 @@
       scrollHeight: scroller.scrollHeight,
     });
     if (!quiet && toastFn) {
-      if (walked.via === "too-old") {
-        toastFn("第 " + hit.ordinal + " 条在更早的位置，已超出快速定位范围（只跳最近 30 轮）");
+      if (walked.via === "exhausted") {
+        toastFn("已经翻到本会话最早处，第 " + hit.ordinal + " 条仍在更早之前");
+      } else if (walked.via === "time-cap") {
+        toastFn("翻历史超过 8 秒，先停下（已加载 " + (walked.loads || 0) + " 批）——命中在图里更早的位置");
       } else if (walked.via === "load-cap") {
         toastFn("加载了 " + (walked.loads || 0) + " 批历史仍未命中，放弃以免卡住");
       } else {

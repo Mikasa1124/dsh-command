@@ -158,6 +158,7 @@ node build.cjs      # core.js 内联进模板，产出 client.js，带语法检�
 node selftest.mjs   # 87 项断言：匹配器、宿主解码、符号完整性（防 ReferenceError）
 node sync.cjs --check   # 只体检不写文件：比对 sha1、校验 JSON/YAML 没坏
 node sync.cjs       # 同步到 profile；应用在跑会拒绝（退出码 2），须先完全退出
+node install-when-closed.mjs   # 先跑这个，再去关 DSH：它等到应用退出后自动 sync，装完提示重开
 node probe-load.cjs client.js   # 离线假浏览器里跑一遍注册 + factory + apply
 node probe-core.mjs             # 匹配器边界：中文子序列、别名、乱码、超长、空白偏移
 node probe-index.mjs            # 索引行为：追加写入不重建、文件变小才重建、LRU 上限
