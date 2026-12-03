@@ -687,6 +687,17 @@
     return null;
   }
 
+  /** 等行数真的变大，或到超时。比固定 sleep 可靠：一批历史的渲染时间不可预测。 */
+  async function waitForRowGrowth(before, timeoutMs) {
+    var waited = 0;
+    while (waited < timeoutMs) {
+      await sleep(60);
+      waited += 60;
+      if (topRows().length > before) return true;
+    }
+    return false;
+  }
+
   /** 等子树真的变化，或到超时。比死等固定毫秒快得多。 */
   function waitForGrowth(node, timeoutMs) {
     return new Promise(function (resolve) {
@@ -795,13 +806,20 @@
     if (!rows || !rows.length || !total || !ordinal) return null;
     if (rows.length < total - ordinal + 1) return null;   // 还没加载到那一条
     var idx = ordinal - (total - rows.length + 1);
-    if (idx < 0 || idx >= rows.length) return null;
-    var cand = rows[idx];
-    if (!cand) return null;
     var prefix = String(key || "").slice(0, 16);
-    if (prefix && squashedRow(cand).indexOf(prefix) < 0) return null;
-    lastOrdinalIndex = idx;
-    return cand;
+    // DOM 行数与消息条数并非严格 1:1（工具调用被折叠、长消息被拆行），
+    // 所以下标会小幅漂移：以 idx 为中心试 ±3 行，命中前缀的才算数。
+    var offsets = [0, -1, 1, -2, 2, -3, 3];
+    for (var k = 0; k < offsets.length; k += 1) {
+      var j = idx + offsets[k];
+      if (j < 0 || j >= rows.length) continue;
+      var cand = rows[j];
+      if (!cand) continue;
+      if (prefix && squashedRow(cand).indexOf(prefix) < 0) continue;
+      lastOrdinalIndex = j;
+      return cand;
+    }
+    return null;
   }
 
   /** 严格文本搜索：只认最长的那个词块（且 ≥10 字），并要求它所在的行里还能找到 key 前缀。
@@ -852,7 +870,8 @@
     // 30 轮最远可能两百多条消息，按每批约 15 行留足余量
     var MAX_LOADS = 40;
     // 40 批 × 每批最多 600ms 等待 = 最坏 24 秒，比「跳不动」更糟。给个总时间预算。
-    var deadline = Date.now() + 8000;
+    // 每批最多等 1.2 秒，40 批理论 48 秒太夸张；总预算 15 秒，超了如实说「没翻到」。
+    var deadline = Date.now() + 15000;
     var loads = 0;
     var rounds = 0;
     var flat = 0;
@@ -882,25 +901,35 @@
         return { row: null, rounds: rounds, loads: loads, via: "load-cap", trace: trace, rows: rows.length };
       }
       if (Date.now() > deadline) {
-        trace.push({ r: rounds, rows: rows.length, need: need, loads: loads, ms: 8000 });
+        trace.push({ r: rounds, rows: rows.length, need: need, loads: loads, ms: 15000 });
         return { row: null, rounds: rounds, loads: loads, via: "time-cap", trace: trace, rows: rows.length };
       }
 
-      // 3) 才允许加载一批「更早」；行数一涨就立刻下一批，不再固定等 260ms
+      // 3) 触发「加载更早」。这里踩过两个坑：
+      //    ① clickLoadEarlier() 早就写好了但从来没被调用（死代码），分页全靠 scrollTop 赋值；
+      //    ② 只写一次 scrollTop=0 是空操作——它本来就是 0，赋值不派发 scroll 事件，
+      //       分页永远不会被触发。实测 trace 就是 loads=1,2 而 rows 一直不变，然后被误判 exhausted。
+      //    所以：有按钮就点按钮；没有就「抖动」滚动（0 → 60 → 0）让事件真的发生。
       var rowsBefore = rows.length;
-      port.scrollTop = 0;
+      var clicked = clickLoadEarlier();
+      if (!clicked) {
+        try {
+          port.scrollTop = 0;
+          port.scrollTop = 60;
+          port.scrollTop = 0;
+        } catch (err) { /* ignore */ }
+        try { port.dispatchEvent(new Event("scroll", { bubbles: true })); } catch (err) { /* ignore */ }
+      }
       loads += 1;
       rounds += 1;
-      for (var wait = 0; wait < 10; wait += 1) {
-        await sleep(60);
-        if (topRows().length > rowsBefore) break;
-      }
+      // 一批可能要几百毫秒：轮询到真的长出新行为止，别用固定 60ms 死等
+      await waitForRowGrowth(rowsBefore, 1200);
       var rowsAfter = topRows().length;
-      if (trace.length < 6) trace.push({ r: rounds, rows: rowsAfter, need: need, loads: loads });
-      // 连续两批都没有新行 = 已经到会话最早处，再推也没用
+      if (trace.length < 6) trace.push({ r: rounds, rows: rowsAfter, need: need, loads: loads, clicked: clicked });
+      // 连续三批都没有新行才算到最早处（慢批次容易看起来像「没涨」）
       if (rowsAfter <= rowsBefore) {
         flat += 1;
-        if (flat >= 2) {
+        if (flat >= 3) {
           trace.push({ r: rounds, exhausted: true, rows: rowsAfter, need: need, loads: loads });
           return { row: null, rounds: rounds, loads: loads, via: "exhausted", trace: trace, rows: rowsAfter };
         }
@@ -987,7 +1016,7 @@
       if (walked.via === "exhausted") {
         toastFn("已经翻到本会话最早处，" + turnLabel(hit) + " 仍在更早之前");
       } else if (walked.via === "time-cap") {
-        toastFn("翻历史超过 8 秒，先停下（已加载 " + (walked.loads || 0) + " 批）——命中在图里更早的位置");
+        toastFn("翻历史超过 15 秒，先停下（已加载 " + (walked.loads || 0) + " 批）——命中在图里更早的位置");
       } else if (walked.via === "load-cap") {
         toastFn("加载了 " + (walked.loads || 0) + " 批历史仍未命中，放弃以免卡住");
       } else {
@@ -1011,8 +1040,13 @@
     var box = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
     if (!box || box.width < 80 || box.height < 80) return false;
     var prev = el.scrollTop;
-    try { el.scrollTop = prev + 40; } catch (err) { return false; }
-    var moved = el.scrollTop !== prev;
+    var moved = false;
+    // 先往后滚 40；已经在最底部时这个赋值会被 clamp 成同一个值（moved=false），
+    // 于是「已到底部」被误判成「不可滚动」——从底部起跳会直接报 no-port。所以要反向再试一次。
+    try { el.scrollTop = prev + 40; moved = el.scrollTop !== prev; } catch (err) { return false; }
+    if (!moved) {
+      try { el.scrollTop = Math.max(0, prev - 40); moved = el.scrollTop !== prev; } catch (err) { return false; }
+    }
     try { el.scrollTop = prev; } catch (err) { /* ignore */ }
     return moved;
   }

@@ -261,7 +261,30 @@ function highlightMatches(text, query) {
 // 只索引「一个」会话：界面上跳不到别的会话，索引别的只是白烧 CPU。
 // 长会话解压后能有 24MB，所以按帧推进，绝不一次性解完。
 const sessionIndex = new Map(); // file -> { size, mtimeMs, sessionId, messages, nextByte, done }
-const MSG_MAX_CHARS = 4000;
+// 以前是 4000：实测 2841 条消息里有 152 条超过 4000 字（最长 27450），
+// 被砍掉的正文合计 33 万字——那些内容永远搜不到。文本本来就在内存里，截断省不下什么。
+const MSG_MAX_CHARS = 200000;
+
+/** 取一条消息的可搜索正文。assistant/message 的 data 形如
+ *  { turn, step, message: { role, content: [ {type:'reasoning'|'text'|...} ] }, usage, stream }。
+ *  必须优先取可见的 text 块：直接 firstStringDeep 会拿到第一条 reasoning（英文思考），
+ *  结果「搜中文回答搜不到、搜英文思考反而能中」。 */
+function extractMessageText(payload) {
+  const bags = [];
+  if (payload && payload.message) bags.push(payload.message.content);
+  if (payload && Array.isArray(payload.content)) bags.push(payload.content);
+  for (const bag of bags) {
+    if (!Array.isArray(bag)) continue;
+    const visible = bag.filter((b) => b && b.type === 'text' && typeof b.text === 'string' && b.text.trim());
+    if (visible.length) return visible.map((b) => b.text).join('\n');
+  }
+  for (const bag of bags) {
+    if (!Array.isArray(bag)) continue;
+    const any = bag.filter((b) => b && typeof b.text === 'string' && b.text.trim());
+    if (any.length) return any.map((b) => b.text).join('\n');
+  }
+  return firstStringDeep(payload, 0);
+}
 
 function roleOfEvent(type) {
   if (!type) return null;
@@ -299,7 +322,7 @@ function pushMessages(entry, text, fallbackTime) {
     const role = roleOfEvent(String(evt.type || evt.kind || ''));
     if (!role) continue;
     const payload = evt.data || evt.payload || evt;
-    const body = firstStringDeep(payload, 0);
+    const body = extractMessageText(payload);
     if (!body) continue;
     const trimmed = String(body).trim();
     if (!trimmed) continue;

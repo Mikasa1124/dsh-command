@@ -241,7 +241,11 @@ check('client.js 分页是往上追加：加载够数后按序号直取', () => 
   // 放弃条件只能是「批数用完」或「连续两批没有新行」，
   // 不能用 need(消息数) 比 reachable(行数)——单位不同，会假报 too-old（loads=0 就放弃）
   if (!client.includes('via: "exhausted"')) return '缺「到最早处」判定';
-  if (!client.includes('if (flat >= 2) {')) return '缺连续两批无新增就收手';
+  if (!client.includes('if (flat >= 3) {')) return '缺连续三批无新增就收手';
+  if (!client.includes('await waitForRowGrowth(rowsBefore, 1200);')) return '缺按真实增长等待';
+  // 分页必须真的被触发：只写一次 scrollTop=0 是空操作（它本来就是 0，不派发事件）
+  if (!client.includes('var clicked = clickLoadEarlier();')) return 'clickLoadEarlier 又变成死代码';
+  if (!client.includes('port.scrollTop = 60;')) return '缺滚动抖动，分页不会被触发';
   if (client.includes('var reachable = rows.length + MAX_LOADS * 20;')) return '还在用消息数比行数的假判据';
   return true;
 });
