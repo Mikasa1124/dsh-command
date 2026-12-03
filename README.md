@@ -117,6 +117,17 @@ node enable.cjs           # 复原（应用在跑会拒绝，退出码 2）
 
 判断依据不是写死的名单，而是 DSH 自己的安装规则：依赖里有、且 `package.json` 声明了 `dsh.bundle.patch`、且 patch 文件存在 → 就该在 bundles 里。写回前会留 `package.json.bak-enable-<时间戳>`。
 
+### provider 配置也可能被一起换掉
+
+恢复流程同样会重写 profile 的 `cordis.patch.yml`。实测那次之后，用户的 `company-dsh-plan` / `company-dsh-recharge`（Wetokens，各 9 个模型）整段消失，只剩一个 `ym-code-pro`。
+
+```
+node restore-llm.cjs --check   # 按 provider 数量最全的备份，列出会补回什么
+node restore-llm.cjs           # 写回（运行中会拒绝）
+```
+
+脚本会顺带检查每个 provider 的 `apiKeyEnv` 能否在 `~/.dsh/.credentials.yaml` 的 `refs` 或环境变量里找到——密钥都丢了的 provider，补回配置也连不通，需要先在设置里重新填密钥。
+
 ## 动作一览
 
 | 输入 | 做什么 |
