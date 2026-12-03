@@ -1,9 +1,22 @@
 {
   "name": "dsh-command",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Ctrl+Shift+P 搜当前会话最近 30 轮聊天记录，跳转并高亮命中的那条消息",
-  "private": true,
   "type": "module",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/dsh-app-boot": ">=0.2.0"
+  },
+  "peerDependenciesMeta": {
+    "@deepseek-ai/dsh-app-boot": {
+      "optional": true
+    }
+  },
+  "publishConfig": {
+    "access": "public"
+  },
   "exports": {
     ".": "./index.js",
     "./client": "./client.js",
@@ -13,7 +26,8 @@
     "index.js",
     "client.js",
     "cordis.patch.yml",
-    "README.md"
+    "README.md",
+    "LICENSE"
   ],
   "scripts": {
     "build": "node build.cjs",

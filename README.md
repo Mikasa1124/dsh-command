@@ -85,11 +85,37 @@ Ctrl+Shift+P  ──────────────────────
 
 ## 装法
 
+### 给别人装：走 DSH 自带的插件管理
+
+设置 → 插件 → 安装，填下面任一种（`dsh-plugin-manager` 支持这四种 spec，底层是 `pnpm add`）：
+
+| 填什么 | 说明 |
+|---|---|
+| `dsh-command` | npm 包名（发布后可用，这是最省事的方式） |
+| `github:Mikasa1124/dsh-command` | 直接从 GitHub 装，不需要发 npm |
+| `D:\path\to\dsh-command` | 本地目录，开发时用 |
+| `https://…/dsh-command-0.2.0.tgz` | tarball |
+
+装完**重启 DSH**（插件树在启动时组装）。卸载同样在插件管理里做。
+
+### 兼容性
+
+DSH 装包前会先 `pnpm view <spec> name version engines peerDependencies`，不满足就报 `incompatible-version` 并拒绝安装。本包声明：
+
+```json
+"engines": { "node": ">=20.0.0" },
+"peerDependencies": { "@deepseek-ai/dsh-app-boot": ">=0.2.0" }
+```
+
+DSH 0.2.x 实测可用。插件读的是宿主会话文件（`~/.dsh/sessions/**/session.v4.jsonl.zstd`）和页面 DOM 结构，**DOM 改版会先影响跳转**，这时搜索仍然正常、只是落地可能提示找不到——不会静默跳错。
+
+### 手工装（不想用插件管理时）
+
 ```
 git clone https://github.com/Mikasa1124/dsh-command.git
 ```
 
-把整个目录放进 profile 的 `node_modules`，并让它的 `dsh.bundle.patch` 把插件插进插件图（`npm install` 或手工拷贝都行，`node_modules/dsh-command` 是**真实副本**，不是软链）：
+把整个目录放进 profile 的 `node_modules`，并让它的 `dsh.bundle.patch` 把插件插进插件图（`node_modules/dsh-command` 是**真实副本**，不是软链）：
 
 ```
 ~/.dsh/profiles/desktop/node_modules/dsh-command/
@@ -155,6 +181,10 @@ node restore-llm.cjs           # 写回（运行中会拒绝）
 | `/plan` `/goal` `/export` `/file` | 斜杠命令直通 |
 
 ## 开发自检
+
+> 下面这些 `sync.cjs` / `enable.cjs` / `restore-llm.cjs` / `set-default-model.cjs` / `install-when-closed.mjs`
+> 是**作者本机运维脚本**，操作的是 `~/.dsh/profiles/desktop` 这个具体 profile，**不随 npm 包发布**
+> （`package.json` 的 `files` 里没有它们）。别人就用不到，也不用管。
 
 ```
 node build.cjs      # core.js 内联进模板，产出 client.js，带语法检查
