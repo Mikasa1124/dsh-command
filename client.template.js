@@ -619,11 +619,12 @@
     return list[ordinal - 1];
   }
 
-  /** 整行比对：key 是压扁后的长前缀，只有整条消息都包含它才算命中。 */
+  /** 整行比对：key 是压扁后的长前缀，只有整条消息都包含它才算命中。
+   *  最小探测长度 32 字：24 字太短，两条不同消息共享同一段短前缀时会认错行。 */
   function matchRowByKey(key, only) {
     if (!key || key.length < 8) return null;
     var rows = only && only.length ? only : topRows();
-    for (var len = key.length; len >= Math.min(24, key.length); len -= 8) {
+    for (var len = key.length; len >= Math.min(32, key.length); len -= 8) {
       var probe = key.slice(0, len);
       for (var i = 0; i < rows.length; i += 1) {
         if (squashedRow(rows[i]).indexOf(probe) >= 0) return rows[i];
@@ -1334,12 +1335,14 @@
     var how = await scrollElementIntoView(el);
     await sleep(60);
 
-    // 行太高时，命中片段可能还在视口外：按片段的精确矩形再对齐一次
+    // 行太高时命中片段可能还在视口外或贴着边缘：按片段的精确矩形再对齐。
+    // 旧条件只看「完全出屏」，于是 1000+px 的长消息被判成 already-visible，
+    // 命中那句就留在屏幕边缘（实测 height:1029 / ratio:0.85 那次）。
     var focus = focusBoxInRow(el, chunks);
     if (focus && !quiet) {
       var fr = focus.rect;
       var vh = window.innerHeight || 900;
-      if (fr.top < 0 || fr.bottom > vh - 8) {
+      if (fr.top < vh * 0.2 || fr.bottom > vh * 0.8) {
         try { focus.el.scrollIntoView({ block: "center" }); } catch (err) { /* ignore */ }
         await sleep(120);
         focus = focusBoxInRow(el, chunks) || focus;
@@ -1369,6 +1372,7 @@
       contentPos: how.contentPos == null ? -1 : how.contentPos,
       overlayGone: overlayGone,
       top: Math.round(info.rect.top),
+      focusHeight: focus ? Math.round(focus.rect.height) : -1,
       height: Math.round(info.height),
       ratio: Math.round(info.ratio * 100) / 100,
       inView: landed,
