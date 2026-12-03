@@ -25,7 +25,15 @@ const TITLE_SCAN_BYTES = 512 * 1024;
 const TITLE_MAX_CHARS = 90;
 /** 只跳最近这么多轮。「轮」= 用户提问数：一次提问后常跟着 5~8 条 assistant
  *  消息（思考/工具叙述/正式回复分开记），按消息条数算窗口会小得离谱。 */
-const RECENT_TURNS = 30;
+const DEFAULT_RECENT_TURNS = 30;
+const RECENT_TURNS_MIN = 5;
+const RECENT_TURNS_MAX = 200;
+// 可由 profile 的 cordis.patch.yml 覆盖：
+//   - id: dsh-command
+//     name: 'dsh-command'
+//     config: { recentTurns: 60 }
+// 轮数越大，搜索窗口越宽、跳转要翻的「加载更早」越多，落地越慢。
+let RECENT_TURNS = DEFAULT_RECENT_TURNS;
 
 /** 搜索时单次解析的预算：会话文件常有 10MB，4MB 一次要读三轮，
  *  而最近的消息在文件末尾，最后才进索引——搜最近的内容会误报「没有」。 */
@@ -584,6 +592,7 @@ function searchSession(sessionId, query, limit, budget, expectedTitle) {
     windowStart,
     turns: userSeen,
     turnCount,
+    recentTurns: RECENT_TURNS,
     metaUsers: entry.messages.filter((m) => m.role === 'user' && isMetaUser(m.text)).length,
   };
 }
@@ -679,7 +688,13 @@ export const __test = {
   advanceSession,
   sessionIndex, listSessions, exportMarkdown, titleFromEvents, searchSession };
 
-export function apply(ctx) {  diagLog({ ev: 'host-apply', pid: process.pid });
+export function apply(ctx, config) {  diagLog({ ev: 'host-apply', pid: process.pid });
+  // 配置只在启动时读一次：窗口轮数影响索引与跳转成本，热改容易被两头不同步。
+  if (config && Number.isFinite(Number(config.recentTurns))) {
+    const want = Math.round(Number(config.recentTurns));
+    RECENT_TURNS = Math.min(Math.max(want, RECENT_TURNS_MIN), RECENT_TURNS_MAX);
+    diagLog({ ev: 'host-config', recentTurns: RECENT_TURNS, requested: want, slow: RECENT_TURNS > 60 });
+  }
   try {
     const connection = Reflect.get(ctx, 'connection');
     if (!connection || !connection.fetch || typeof connection.fetch.register !== 'function') {

@@ -470,6 +470,20 @@
    *  整个会话也能搜，但跳转要先往回扒历史，几十秒都到不了，收益不成比例。 */
   var RECENT_TURNS = 30;
   var RECENT_MESSAGES = RECENT_TURNS * 2;
+  // 宿主按 profile 配置回来的轮数。轮数调大 = 搜索窗口更宽 + 要翻更多「加载更早」，
+  // 落地更慢，所以超过 SLOW_TURNS 就明说一句，别让人以为卡死。
+  var SLOW_TURNS = 60;
+  function syncRecentTurns(n) {
+    var v = Number(n);
+    if (!(v >= 5) || !(v <= 200)) return; // NaN 也走这里，不依赖 isFinite
+    v = Math.round(v);
+    if (v === RECENT_TURNS) return;
+    RECENT_TURNS = v;
+    RECENT_MESSAGES = v * 2;
+  }
+  function slowHint() {
+    return RECENT_TURNS > SLOW_TURNS ? "，已设 " + RECENT_TURNS + " 轮，轮数越大跳转越慢" : "";
+  }
 
   function searchHistory(sessionId, query, title) {
     var q = String(query || "").trim();
@@ -1488,9 +1502,9 @@
           }
           if (searchMeta && searchMeta.total === 0) return '本会话里没有「' + q + '」';
           if (searchMeta && searchMeta.older > 0 && !messages.length) {
-            return '最近 ' + RECENT_TURNS + ' 轮内没有，更早还有 ' + searchMeta.older + ' 条（不跳）';
+            return '最近 ' + RECENT_TURNS + ' 轮内没有，更早还有 ' + searchMeta.older + ' 条（不跳）' + slowHint();
           }
-          return '最近 ' + RECENT_TURNS + ' 轮里没有匹配';
+          return '最近 ' + RECENT_TURNS + ' 轮里没有匹配' + slowHint();
         })();
 
         // 当前会话内查找：索引只在真正输入时建一次，之后每次按键都走缓存 + 80ms 防抖
@@ -1514,7 +1528,9 @@
                 setMessages(res.hits);
                 // 每次搜索都留真实数字：以后出问题不用再猜是哪一环
                 if (res.imeFix) pushToast("已忽略输入法残留，按「" + res.imeFix.slice(0, 14) + "」搜索");
+                syncRecentTurns(res.recentTurns);
                 beacon("search-ok", {
+                  turns: RECENT_TURNS,
                   q: String(parsed.q).slice(0, 24),
                   hits: res.hits.length,
                   total: res.total,

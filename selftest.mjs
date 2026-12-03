@@ -572,7 +572,14 @@ check('client.js 组字期间不搜索，且能剥掉拼音残渣', () => {
 });
 
 check('index.js windowStart 按用户提问数算（轮 != 2 条消息）', () => {
-  if (!host.includes('const RECENT_TURNS = 30;')) return '缺 RECENT_TURNS';
+  // 轮数可配置：默认 30、上下限夹紧、并把生效值回给客户端（客户端据此显示「最近 N 轮」和变慢提示）
+  if (!host.includes('const DEFAULT_RECENT_TURNS = 30')) return '缺 DEFAULT_RECENT_TURNS = 30';
+  if (!host.includes('let RECENT_TURNS = DEFAULT_RECENT_TURNS')) return '轮数没做成可覆盖的变量';
+  if (!host.includes('RECENT_TURNS_MIN') || !host.includes('RECENT_TURNS_MAX')) return '缺轮数上下限';
+  if (!host.includes('recentTurns: RECENT_TURNS')) return '宿主没把生效轮数回给客户端';
+  if (!client.includes('function syncRecentTurns')) return '客户端没接收宿主轮数';
+  if (!client.includes('function slowHint')) return '缺变慢提示';
+  if (!client.includes("+ slowHint()")) return 'slowHint 又变成死代码';
   if (!host.includes("if (entry.messages[i].role === 'user' && !isMetaUser(entry.messages[i].text)) {")) return '没排除元数据消息';
   // 元数据也是 user/message，不排除会让轮数翻倍（实测一次问答被拆成元数据+提问两条）
   if (!host.includes('function isMetaUser(')) return '缺元数据判定';
