@@ -101,8 +101,7 @@ if (dead.length) {
 }
 
 if (added.length === 0) {
-  console.log('\n没有需要补回的 provider。');
-  process.exit(0);
+  console.log('\nprovider 没有需要补回的。');
 }
 
 // 只替换 llm-pi-ai 这一条，其余条目原样写回
@@ -113,6 +112,47 @@ const nextList = curList.map((row) => {
     config: { ...(row.config || {}), providers: merged },
   };
 });
+
+/* ── 默认模型（agent-default-model）────────────────────────────────
+ * dsh-base 的默认值是 provider: deepseek-official / model: deepseek-flash。
+ * 这个 provider 在补回来的列表里若不存在，每次模型调用都会立刻产出
+ * {type:'finish', reason:{kind:'error'}}（适配器不抛异常）——三笠这类读错字段的插件
+ * 就表现为「她说嗯」。所以默认值必须指向一个真实存在且密钥可用的 provider。 */
+const backupDefault = bestList.find((r) => r && r.id === 'agent-default-model');
+const curDefault = nextList.find((r) => r && r.id === 'agent-default-model');
+const curVal = (curDefault && curDefault.config) || {};
+const backupVal = (backupDefault && backupDefault.config) || {};
+
+function keyUsable(name) {
+  const p = merged[name];
+  if (!p) return false;
+  if (!p.apiKeyEnv) return true;
+  return Boolean(refs[p.apiKeyEnv] || process.env[p.apiKeyEnv]);
+}
+
+const order = [];
+if (backupVal.provider) order.push({ provider: backupVal.provider, model: backupVal.model });
+if (curVal.provider) order.push({ provider: curVal.provider, model: curVal.model });
+for (const name of Object.keys(merged)) {
+  const first = (merged[name].models || [])[0];
+  order.push({ provider: name, model: first && first.id });
+}
+const pick = order.find((c) => c.provider && c.model && merged[c.provider] && keyUsable(c.provider)) || null;
+
+console.log('\n默认模型: 当前 ' + JSON.stringify({ provider: curVal.provider, model: curVal.model }) +
+  ' → 目标 ' + (pick ? JSON.stringify(pick) : '(无可用 provider，保持原样)'));
+
+if (pick) {
+  const at = nextList.findIndex((r) => r && r.id === 'agent-default-model');
+  const row = { config: { provider: pick.provider, model: pick.model } };
+  if (at >= 0) nextList[at] = { ...nextList[at], config: { ...(nextList[at].config || {}), ...row.config } };
+  else nextList.push({ id: 'agent-default-model', name: '@deepseek-ai/dsh-agent-default-model', config: row.config });
+}
+
+if (added.length === 0 && !pick) {
+  console.log('\n没有需要补回的内容。');
+  process.exit(0);
+}
 
 if (checkOnly) {
   console.log('\n(--check 模式，未写文件)');
