@@ -1,7 +1,7 @@
 {
   "name": "dsh-command",
   "version": "0.1.0",
-  "description": "Mod+K 命令面板：会话、动作、斜杠命令，一个输入框全部搜得到",
+  "description": "Ctrl+Shift+P 搜当前会话最近 30 轮聊天记录，跳转并高亮命中的那条消息",
   "private": true,
   "type": "module",
   "exports": {
@@ -20,11 +20,33 @@
     "test": "node build.cjs && node selftest.mjs"
   },
   "dsh": {
-    "bundle": { "patch": "./cordis.patch.yml" },
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
     "client": {
       "platform": "web",
       "immediately": true,
-      "inject": ["@deepseek-ai/dsh-client-ui-slots"]
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-slots"
+      ]
     }
+  },
+  "license": "MIT",
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "dsh-client-plugin",
+    "palette",
+    "search",
+    "chat-history",
+    "jump"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Mikasa1124/dsh-command.git"
+  },
+  "homepage": "https://github.com/Mikasa1124/dsh-command#readme",
+  "bugs": {
+    "url": "https://github.com/Mikasa1124/dsh-command/issues"
   }
 }
