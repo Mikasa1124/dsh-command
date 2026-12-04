@@ -27,7 +27,9 @@ if (!tpl.includes('/*__CORE__*/')) {
 }
 
 const indent = (text) => text.split('\n').map((line) => (line ? '  ' + line : line)).join('\n');
-const built = tpl.replace('/*__CORE__*/', indent(core));
+// 统一 LF 写出：源文件在 Windows 上可能带 CRLF，混进产物后
+// 「build 产物与提交一致」这条 CI 检查就会永远失败，也让人没法判断是不是忘了跑构建。
+const built = tpl.replace('/*__CORE__*/', indent(core)).split('\r\n').join('\n');
 fs.writeFileSync(outPath, built);
 
 // 构建产物必须能被解析，否则当场暴露
