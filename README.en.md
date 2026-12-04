@@ -4,9 +4,11 @@ English | [中文](./README.md)
 
 [![test](https://github.com/Mikasa1124/dsh-command/actions/workflows/test.yml/badge.svg)](https://github.com/Mikasa1124/dsh-command/actions/workflows/test.yml)
 
-A **Ctrl+Shift+P command palette** for DeepSeek Harness: one box that searches the last 30 turns of the current conversation, runs built-in actions, and runs slash commands — `↑↓` to pick, `Enter` to run.
+A **command palette** for DeepSeek Harness. Hit `Ctrl+Shift+P` and one box covers three jobs:
 
-It does exactly three things: **find that sentence and jump to it**, **turn frequent operations into one line**, **stop memorising slash commands**.
+1. **Run actions** — compact context, switch model, copy the workspace path, reload the front end; no menu hunting
+2. **Slash commands straight through** — type `/plan`, `/goal`, `/export` without memorising them
+3. **Jump to that sentence** — search the last 30 turns of this conversation, `Enter` scrolls there and highlights it (a bonus, not the whole point)
 
 ```
 Ctrl+Shift+P  ────────────────────────────────────────────
@@ -20,6 +22,8 @@ Ctrl+Shift+P  ──────────────────────
   ─────────────────────────────────────────────────
   Ctrl+Shift+P toggle   ↑↓ select   Enter run   Ctrl+Enter export
 ```
+
+**You do not need to remember action names**: with an empty query, frequent actions float to the top by usage; `>` shows actions and commands only; `#` searches messages only.
 
 Default hotkey **Ctrl+Shift+P** — `Ctrl+K` belongs to the platform's own session search, and this plugin does not take it.
 

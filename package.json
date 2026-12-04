@@ -1,7 +1,7 @@
 {
   "name": "dsh-command",
-  "version": "0.2.0",
-  "description": "Ctrl+Shift+P 搜当前会话最近 30 轮聊天记录，跳转并高亮命中的那条消息",
+  "version": "0.2.1",
+  "description": "DSH 命令面板（Ctrl+Shift+P）：一个框跑内置动作、直通斜杠命令，顺带能搜当前会话并跳到那句话",
   "type": "module",
   "engines": {
     "node": ">=20.0.0"

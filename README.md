@@ -4,9 +4,11 @@
 
 [![test](https://github.com/Mikasa1124/dsh-command/actions/workflows/test.yml/badge.svg)](https://github.com/Mikasa1124/dsh-command/actions/workflows/test.yml)
 
-DeepSeek Harness 的 **Ctrl+Shift+P 命令面板**：一个框，搜当前会话最近 30 轮的原文、跑内置动作和斜杠命令，↑↓ 选、Enter 执行。
+DeepSeek Harness 的**命令面板**。按 `Ctrl+Shift+P` 弹一个框，一个入口搞定三件事：
 
-只管三件事：**在本会话里找到那句话并跳过去**、**把常用操作变成一句话**、**不用背斜杠命令**。
+1. **跑动作**：压缩上下文、切模型、复制工作区路径、重载前端……不用去翻菜单
+2. **直通斜杠命令**：`/plan`、`/goal`、`/export` 直接打，不用背
+3. **跳到会话里那句话**：搜当前会话最近 30 轮原文，回车滚过去并高亮（这一项是附加能力，不是全部）
 
 ```
 Ctrl+Shift+P  ────────────────────────────────────────────
@@ -20,6 +22,8 @@ Ctrl+Shift+P  ──────────────────────
   ─────────────────────────────────────────────────
   Ctrl+Shift+P 开合   ↑↓ 选择   Enter 执行   Ctrl+Enter 导出本会话
 ```
+
+**动作和命令不需要你记名字**：不输入任何字时，常用动作按使用频率自动排在前面；输入 `>` 只看动作和命令，输入 `#` 只搜原文。
 
 默认热键 **Ctrl+Shift+P**——`Ctrl+K` 是平台的会话搜索，不为它抢键。
 
