@@ -36,13 +36,14 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
   for (let i = 1; i <= 20; i += 1) {
     await sleep(8000);
-    const runs = await call(`/repos/${REPO}/actions/runs?per_page=3`);
-    const list = (runs.body && runs.body.workflow_runs) || [];
-    console.log(`  轮询 ${i}: total=${runs.body && runs.body.total_count}`);
+    const runs = await call(`/repos/${REPO}/actions/runs?per_page=5`);
+    const list = ((runs.body && runs.body.workflow_runs) || []).slice().sort((a, b) => b.run_number - a.run_number);
+    // 必须盯「最新一次」：列表里同时存在历史运行，取 list[0] 会一直读到旧的失败记录
+    const newest = list[0];
+    console.log(`  轮询 ${i}: total=${runs.body && runs.body.total_count}，最新 #${newest ? newest.run_number : '-'}`);
     for (const r of list) console.log(`    #${r.run_number} event=${r.event} ${r.status}/${r.conclusion || '-'}`);
-    if (list.some((r) => r.status === 'completed')) {
-      const done = list.find((r) => r.status === 'completed');
-      console.log('  结论:', done.conclusion, done.html_url);
+    if (newest && newest.status === 'completed') {
+      console.log('  结论:', newest.conclusion, newest.html_url);
       break;
     }
   }
