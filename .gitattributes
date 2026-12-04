@@ -1,0 +1,14 @@
+# 统一成 LF 入库：Windows 工作区写出来是 CRLF，不加这个每次提交都会有一堆
+# "LF will be replaced by CRLF" 警告，而且 CI 上 diff 永远不干净。
+* text=auto eol=lf
+
+# 构建产物：client.js 由 client.template.js + core.js 生成，行尾必须稳定
+*.js   text eol=lf
+*.cjs  text eol=lf
+*.mjs  text eol=lf
+*.json text eol=lf
+*.yml  text eol=lf
+*.md   text eol=lf
+
+# 图片按二进制处理
+*.png binary

@@ -1,0 +1,32 @@
+name: test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      # 不需要装任何依赖：插件只用 node 内置模块，客户端只用宿主注入的 react。
+      # build 把 core.js 内联进模板产出 client.js，并做语法检查；
+      # selftest 跑全部断言（含「没有调用未定义的函数」这条保命检查）。
+      - name: Build
+        run: node build.cjs
+
+      - name: Self-test
+        run: node selftest.mjs
+
+      # 构建产物必须与提交一致，否则说明有人忘了跑 build
+      - name: Bundle is up to date
+        run: |
+          node build.cjs > /dev/null
+          git diff --exit-code -- client.js
