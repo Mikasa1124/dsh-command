@@ -1,6 +1,6 @@
 {
   "name": "dsh-command",
-  "version": "0.2.4",
+  "version": "0.2.5",
   "description": "A command palette for DeepSeek Harness (Ctrl+Shift+P): execute built-in actions, invoke slash commands, and jump to any message in the current session.",
   "type": "module",
   "engines": {

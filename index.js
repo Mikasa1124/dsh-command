@@ -341,6 +341,10 @@ function pushMessages(entry, text, fallbackTime) {
       lower: body0.toLowerCase(),
       // 去空白小写串：跨空格/换行的查询也能对上（原文没有空格，用户输入常带空格）
       flat: body0.replace(/\s+/g, '').toLowerCase(),
+      // 只保留字母/数字/CJK 的「内容指纹」：用户不会去敲 Markdown 标记，
+      // 而原文里有 **、`、：、[]()——实测「dsh-command」这种连字符词，
+      // 严格比对和压空白比对都会漏，必须再有一层忽略全部标点的比对。
+      fold: body0.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ''),
       time: typeof evt.time === 'number' ? evt.time : fallbackTime,
     });
   }
@@ -490,6 +494,17 @@ function flatToRaw(text, flatAt) {
   return -1;
 }
 
+/** 内容指纹串上的下标 → 原串下标（同理，只为了从原文里切片段）。 */
+function foldToRaw(text, foldAt) {
+  let seen = -1;
+  for (let i = 0; i < text.length; i += 1) {
+    if (!/[\p{L}\p{N}]/u.test(text[i])) continue;
+    seen += 1;
+    if (seen === foldAt) return i;
+  }
+  return -1;
+}
+
 function searchSession(sessionId, query, limit, budget, expectedTitle) {
   const q = clampQ(query).toLowerCase();
   if (!q) return { hits: [], total: 0, indexed: 0, done: true };
@@ -528,6 +543,9 @@ function searchSession(sessionId, query, limit, budget, expectedTitle) {
   const hits = [];
   // 查询也去掉空白：空格/换行差异不该影响命中
   const qFlat = q.replace(/\s+/g, '');
+  // 第三层：连标点一起忽略。用户不会敲 **、`、：、[]()，
+  // 而「dsh-command vs dsh command」这种差异前两层都过不去（实测 hits=0）。
+  const qFold = q.replace(/[^\p{L}\p{N}]+/gu, '');
   for (let i = 0; i < entry.messages.length; i += 1) {
     const m = entry.messages[i];
     let at = m.lower.indexOf(q);
@@ -538,6 +556,18 @@ function searchSession(sessionId, query, limit, budget, expectedTitle) {
         at = flatToRaw(m.text, flatAt);
         if (at < 0) continue;
         span = qFlat.length;   // 原文里可能夹着空白，跨度按 flat 长度回推
+      }
+    }
+    // 单字查询走指纹层会命中一切，至少两个字才算「宽松匹配」
+    if (at < 0 && qFold.length >= 2 && m.fold) {
+      const foldAt = m.fold.indexOf(qFold);
+      if (foldAt >= 0) {
+        const rawAt = foldToRaw(m.text, foldAt);
+        const rawEnd = foldToRaw(m.text, foldAt + qFold.length - 1);
+        if (rawAt >= 0 && rawEnd >= rawAt) {
+          at = rawAt;
+          span = rawEnd - rawAt + 1;
+        }
       }
     }
     if (at < 0) continue;
