@@ -235,18 +235,34 @@ check('client.js 分页是往上追加：加载够数后按序号直取', () => 
   // rows 是尾部切片，局部下标 = ordinal - (total - L + 1)；写成 ordinal-1 只会在 L===total 时对
   if (!client.includes('var idx = ordinal - (total - rows.length + 1);')) return '序号直取的局部下标算错（尾部切片）';
   if (client.includes('var cand = rows[ordinal - 1];')) return '仍在用 rows[ordinal-1]，切片下标必错';
-  // 不允许无限触发「加载更早」：先到最新端，最多再加载 40 批
+  // 不允许无限触发「加载更早」：先到最新端，最多再加载 60 批
   if (!client.includes('try { port.scrollTop = port.scrollHeight; } catch (err)')) return '缺先滚到最新端';
-  if (!client.includes('var MAX_LOADS = 40;')) return '缺加载批数上限';
+  if (!client.includes('var MAX_LOADS = 60;')) return '缺加载批数上限';
   // 放弃条件只能是「批数用完」或「连续两批没有新行」，
   // 不能用 need(消息数) 比 reachable(行数)——单位不同，会假报 too-old（loads=0 就放弃）
   if (!client.includes('via: "exhausted"')) return '缺「到最早处」判定';
   if (!client.includes('if (flat >= 3) {')) return '缺连续三批无新增就收手';
-  if (!client.includes('await waitForRowGrowth(rowsBefore, 1200);')) return '缺按真实增长等待';
+  if (!client.includes('await waitForRowGrowth(rowsBefore, 1600);')) return '缺按真实增长等待';
   // 分页必须真的被触发：只写一次 scrollTop=0 是空操作（它本来就是 0，不派发事件）
-  if (!client.includes('var clicked = clickLoadEarlier();')) return 'clickLoadEarlier 又变成死代码';
+  if (!client.includes('var clickedOne = clickLoadEarlier();')) return 'clickLoadEarlier 又变成死代码';
   if (!client.includes('port.scrollTop = 60;')) return '缺滚动抖动，分页不会被触发';
   if (client.includes('var reachable = rows.length + MAX_LOADS * 20;')) return '还在用消息数比行数的假判据';
+  return true;
+});
+// 实测 30 轮窗口最早一条离底部约 800 条消息（≈21 批，每批 37 行 / 1.3 秒）。
+// 旧版 15 秒预算只够 19 批，正好差一点，日志里 reason=time-cap loads=19 就是边界没留够。
+check('远距离跳转的预算与批量点击：15 秒/单点会把窗口外沿判死', () => {
+  if (client.includes('var deadline = Date.now() + 15000;')) return '时间预算还是 15 秒，远距离必卡';
+  if (!client.includes('var JUMP_BUDGET_MS = 45000;')) return '缺 45 秒总预算常量';
+  if (!client.includes('var deadline = Date.now() + JUMP_BUDGET_MS;')) return '预算没接进 deadline';
+  // 一批里多点几次，把「一次往返」的等待成本摊薄；且必须能退回单点
+  if (!client.includes('var stride = need > 300 ? 3 : need > 120 ? 2 : 1;')) return '缺 stride 计算';
+  if (!client.includes('for (var s = 0; s < stride; s += 1) {')) return '缺批量点击循环';
+  if (!client.includes('strideDowngrade')) return '缺「多点没收益就退回单点」的自适应';
+  if (!client.includes('await sleep(110);')) return '批量点击之间没有间隔，会被应用合并掉';
+  // 给用户看得见的进度，否则 45 秒空白像卡死
+  if (!client.includes('正在往回加载历史 ')) return '缺加载进度提示';
+  if (!client.includes('翻历史超过 45 秒')) return 'time-cap 文案还在说 15 秒';
   return true;
 });
 check('命中按「轮」标注：一轮 = 1 次提问 + 它后面的所有回复分片', () => {

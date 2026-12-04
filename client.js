@@ -1029,14 +1029,21 @@
       return false;
     }
     // 30 轮最远可能两百多条消息，按每批约 15 行留足余量
-    var MAX_LOADS = 40;
-    // 40 批 × 每批最多 600ms 等待 = 最坏 24 秒，比「跳不动」更糟。给个总时间预算。
-    // 每批最多等 1.2 秒，40 批理论 48 秒太夸张；总预算 15 秒，超了如实说「没翻到」。
-    var deadline = Date.now() + 15000;
+    var MAX_LOADS = 60;
+    // 预算怎么定出来的：实测每批「加载更早」约换来 37 行、耗时约 1.3 秒。
+    // 30 轮窗口最早的一条离底部可能有 800 条消息（约 21 批），旧版 15 秒预算
+    // 只够 19 批，正好差一点 —— 日志里 reason=time-cap loads=19 就是这么来的。
+    // 45 秒 + 一批点多次（stride）把这个边界推到窗口外沿还有余量。
+    var JUMP_BUDGET_MS = 45000;
+    var deadline = Date.now() + JUMP_BUDGET_MS;
     var loads = 0;
     var rounds = 0;
     var flat = 0;
     var trace = [];
+    // 目标越远，一批里多点几次按钮，把「一次往返」的等待成本摊薄。
+    // 应用可能在加载中就忽略后续点击，所以还要看实际收益，收益不对就退回单点。
+    var stride = need > 300 ? 3 : need > 120 ? 2 : 1;
+    var perPageRows = 0;
 
     // 1) 先到最新端：这一步不触发加载，只把尾部渲染出来
     try { port.scrollTop = port.scrollHeight; } catch (err) { /* ignore */ }
@@ -1062,7 +1069,7 @@
         return { row: null, rounds: rounds, loads: loads, via: "load-cap", trace: trace, rows: rows.length };
       }
       if (Date.now() > deadline) {
-        trace.push({ r: rounds, rows: rows.length, need: need, loads: loads, ms: 15000 });
+        trace.push({ r: rounds, rows: rows.length, need: need, loads: loads, ms: JUMP_BUDGET_MS });
         return { row: null, rounds: rounds, loads: loads, via: "time-cap", trace: trace, rows: rows.length };
       }
 
@@ -1072,21 +1079,35 @@
       //       分页永远不会被触发。实测 trace 就是 loads=1,2 而 rows 一直不变，然后被误判 exhausted。
       //    所以：有按钮就点按钮；没有就「抖动」滚动（0 → 60 → 0）让事件真的发生。
       var rowsBefore = rows.length;
-      var clicked = clickLoadEarlier();
-      if (!clicked) {
-        try {
-          port.scrollTop = 0;
-          port.scrollTop = 60;
-          port.scrollTop = 0;
-        } catch (err) { /* ignore */ }
-        try { port.dispatchEvent(new Event("scroll", { bubbles: true })); } catch (err) { /* ignore */ }
+      var clickedAny = false;
+      for (var s = 0; s < stride; s += 1) {
+        var clickedOne = clickLoadEarlier();
+        if (clickedOne) clickedAny = true;
+        else if (s === 0) {
+          try {
+            port.scrollTop = 0;
+            port.scrollTop = 60;
+            port.scrollTop = 0;
+          } catch (err) { /* ignore */ }
+          try { port.dispatchEvent(new Event("scroll", { bubbles: true })); } catch (err) { /* ignore */ }
+        }
+        if (stride > 1) await sleep(110);
       }
-      loads += 1;
+      loads += stride;
       rounds += 1;
       // 一批可能要几百毫秒：轮询到真的长出新行为止，别用固定 60ms 死等
-      await waitForRowGrowth(rowsBefore, 1200);
+      await waitForRowGrowth(rowsBefore, 1600);
       var rowsAfter = topRows().length;
-      if (trace.length < 6) trace.push({ r: rounds, rows: rowsAfter, need: need, loads: loads, clicked: clicked });
+      if (trace.length < 6) trace.push({ r: rounds, rows: rowsAfter, need: need, loads: loads, clicked: clickedAny, stride: stride });
+      var grew = rowsAfter - rowsBefore;
+      if (grew > 0) {
+        // 一次往返实际换来多少行：用来判断 stride 有没有白点
+        perPageRows = Math.max(perPageRows, Math.round(grew / stride));
+        if (stride > 1 && grew < stride * Math.max(6, perPageRows * 0.5)) {
+          trace.push({ r: rounds, strideDowngrade: stride, grew: grew, perPageRows: perPageRows });
+          stride = 1; // 多点没换来对应收益，说明应用加载中会忽略点击
+        }
+      }
       // 连续三批都没有新行才算到最早处（慢批次容易看起来像「没涨」）
       if (rowsAfter <= rowsBefore) {
         flat += 1;
@@ -1131,9 +1152,9 @@
     }
 
     // 3) 窗口化列表：反复归零 scrollTop 把历史窗口一批批往前推，边推边比对
-    var walked = await walkBackForHit(hit, key, myToken, function (n, loaded, need) {
-      if (!quiet && toastFn) {
-        toastFn("加载历史 " + loaded + " / " + (need || "?") + " 条…（目标 " + turnLabel(hit) + "）");
+    var walked = await walkBackForHit(hit, key, myToken, function (batches, loadedRows, need) {
+      if (!quiet && toastFn && batches % 3 === 1) {
+        toastFn("正在往回加载历史 " + batches + " 批（页面 " + loadedRows + " 行，目标 " + turnLabel(hit) + "）…");
       }
     });
     if (walked.aborted) {
@@ -1177,7 +1198,7 @@
       if (walked.via === "exhausted") {
         toastFn("已经翻到本会话最早处，" + turnLabel(hit) + " 仍在更早之前");
       } else if (walked.via === "time-cap") {
-        toastFn("翻历史超过 15 秒，先停下（已加载 " + (walked.loads || 0) + " 批）——命中在图里更早的位置");
+        toastFn("翻历史超过 45 秒，先停下（已加载 " + (walked.loads || 0) + " 批，页面 " + topRows().length + " 行）——目标还在更早的位置");
       } else if (walked.via === "load-cap") {
         toastFn("加载了 " + (walked.loads || 0) + " 批历史仍未命中，放弃以免卡住");
       } else {
