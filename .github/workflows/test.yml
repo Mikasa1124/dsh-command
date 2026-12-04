@@ -25,8 +25,10 @@ jobs:
       - name: Self-test
         run: node selftest.mjs
 
-      # 构建产物必须与提交一致，否则说明有人忘了跑 build
+      # 构建产物必须与提交一致，否则说明有人忘了跑 build。
+      # --ignore-space-at-eol：Windows 与 Linux 逃逸出的行尾空白本来就不同，
+      # 不加这个，检查会被纯空白差异翻红，失去意义（实测第一次就跑红在这里）。
       - name: Bundle is up to date
         run: |
           node build.cjs > /dev/null
-          git diff --exit-code -- client.js
+          git diff --exit-code --ignore-space-at-eol -- client.js
