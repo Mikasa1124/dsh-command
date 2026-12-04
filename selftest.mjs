@@ -609,5 +609,23 @@ check('index.js windowStart 按用户提问数算（轮 != 2 条消息）', () =
   return true;
 });
 
+// 实测（0.2.3，45 秒预算）：rows 已经翻到 934、覆盖了目标序号，仍然 reason=time-cap。
+// 原因不是预算也不是加载，是比对太严——squash 只压空白，会话原文里的 Markdown 标记
+// （**、`、>、[]()、|）在 DOM 渲染后不存在，32 字严格前缀永远对不上。
+check('定位要剥 Markdown：严格前缀之外还得有内容指纹与序号兜底', () => {
+  if (!client.includes('function contentOnly(text)')) return '缺 contentOnly（Markdown 无关指纹）';
+  if (!client.includes('.replace(/[^\\p{L}\\p{N}]+/gu, "")')) return 'contentOnly 没剥掉标点';
+  if (!client.includes('function contentRow(el)')) return '缺按行取内容指纹（带缓存）';
+  if (!client.includes('var ck = contentOnly(key);')) return 'matchRowByKey 没有内容指纹兜底';
+  if (!client.includes('if (contentRow(rows[i]).indexOf(cprobe) >= 0) return rows[i];')) return '内容指纹比对没接进 matchRowByKey';
+  if (!client.includes('var okContent = !okStrict && cprefix.length >= 8')) return 'rowByOrdinalTail 的校验没放宽到内容指纹';
+  if (!client.includes('via: "ordinal-approx"')) return '缺按序号近似定位的兜底';
+  if (!client.includes('已按序号定位')) return '近似定位没有告知用户，会被当成跳错';
+  if (!client.includes('function countNearMisses(rows, key)')) return '缺 nearMiss 诊断';
+  if (!client.includes('near: countNearMisses(topRows(), key)')) return 'jump-miss 没带 nearMiss';
+  if (!client.includes('coverage: (hit.total || 0) - topRows().length + 1')) return 'jump-miss 没带覆盖位置';
+  return true;
+});
+
 console.log('\n' + (failures.length ? '失败 ' + failures.length + ' 项：\n  ' + failures.join('\n  ') : '全部通过 (' + pass + ' 项)'));
 process.exit(failures.length ? 1 : 0);

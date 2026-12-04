@@ -1,25 +1,31 @@
-// 由 Windows 计划任务调用：DSH 退出后自动把当前构建同步进 desktop profile。
-// 为什么不在会话里直接跑：这个进程的父进程就是 DSH，关掉 DSH 它会一起被收走。
+// 由 Windows 计划任务**每分钟**调用：DSH 一退出就同步进 profile，成功后自删任务。
+//
+// 为什么不是「等一次」：上一版只在关闭瞬间那 8 秒窗口里试一次，
+// 实测用户关掉 DSH 后 10 秒就重开，正好错过，装了个旧版本还以为装了。
+// 现在每个周期内部再以 2 秒间隔重试 90 秒，任何持续 2 秒以上的空窗都能抓到。
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 
 const root = __dirname.replace(/[\\/]tools$/, '');
 const logFile = path.join(root, 'install-after-exit.log');
-const MAX_WAIT_MS = 30 * 60 * 1000; // 最多等 30 分钟
-const STEP_MS = 8000;
+const TASK = 'dsh-command-install';
+const WINDOW_MS = 90 * 1000;
+const STEP_MS = 2000;
 
 function log(line) {
   const stamp = new Date().toISOString().replace('T', ' ').slice(0, 19);
-  const text = `[${stamp}] ${line}\n`;
-  fs.appendFileSync(logFile, text, 'utf8');
+  fs.appendFileSync(logFile, `[${stamp}] ${line}\n`, 'utf8');
 }
 
-fs.writeFileSync(logFile, '', 'utf8');
-log('start: 等待 DSH 退出（由计划任务拉起，不受 DSH 关闭影响）');
+function sleepSync(ms) {
+  const until = Date.now() + ms;
+  while (Date.now() < until) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 200);
+}
 
-const deadline = Date.now() + MAX_WAIT_MS;
+const deadline = Date.now() + WINDOW_MS;
 let attempt = 0;
+let lastNote = '';
 
 while (Date.now() < deadline) {
   attempt += 1;
@@ -28,25 +34,22 @@ while (Date.now() < deadline) {
   const code = r.status;
 
   if (code === 0) {
-    log(`attempt ${attempt}: 同步成功`);
-    for (const line of out.split('\n').slice(-12)) if (line.trim()) log('  ' + line.trim());
-    log('DONE：去重新打开 DSH');
+    log(`同步成功（本轮第 ${attempt} 次尝试）`);
+    for (const line of out.split('\n').slice(-14)) if (line.trim()) log('  ' + line.trim());
+    log('DONE：新构建已进 profile，去重开 DSH');
+    // 装好了就别再每分钟折腾：把计划任务自己删掉
+    const del = spawnSync('schtasks', ['/Delete', '/TN', TASK, '/F'], { encoding: 'utf8' });
+    log('已删除计划任务 ' + TASK + '（exit=' + del.status + '）');
     process.exit(0);
   }
-  if (code === 2) {
-    // 还在跑，继续等
-    if (attempt % 5 === 1) log(`attempt ${attempt}: DSH 仍在运行，继续等`);
-  } else {
-    log(`attempt ${attempt}: 同步失败 exit=${code}`);
-    for (const line of out.split('\n').slice(-12)) if (line.trim()) log('  ' + line.trim());
-    log('ABORT');
+  if (code !== 2) {
+    log(`同步失败 exit=${code}`);
+    for (const line of out.split('\n').slice(-10)) if (line.trim()) log('  ' + line.trim());
     process.exit(1);
   }
-  const until = Date.now() + STEP_MS;
-  while (Date.now() < until) {
-    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 200);
-  }
+  lastNote = 'DSH 仍在运行';
+  sleepSync(STEP_MS);
 }
 
-log('TIMEOUT：等了 30 分钟 DSH 还没退出');
-process.exit(1);
+log(`本轮 ${attempt} 次尝试都遇到 DSH 在运行，等下一分钟（任务每 60 秒跑一次）`);
+process.exit(0);

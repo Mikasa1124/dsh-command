@@ -620,14 +620,35 @@
   // 行文本压扁一次就够了：翻页循环里每轮都会重新比对，重复压扁 500 行纯属浪费。
   var rowTextCache = null;
 
+  /** 只留内容字符：字母、数字、CJK。
+   *  为什么还要这一层：squash 只压空白，会话文件里的原文带 Markdown 标记
+   *  （**、`、>、[ ]( )、~、|、表格竖线），DOM 渲染后这些标记不存在，
+   *  于是「32 字前缀」这种严格比对在带格式的长消息上必然失手——
+   *  实测 reason=time-cap 且 rows=934 时目标行其实已经翻出来了，就是没认出来。 */
+  function contentOnly(text) {
+    return String(text || "").replace(/[^\p{L}\p{N}]+/gu, "");
+  }
+
   function squashedRow(el) {
     if (!rowTextCache) rowTextCache = new WeakMap();
     var raw = String(el.textContent || "");
     var hit = rowTextCache.get(el);
     if (hit && hit.len === raw.length) return hit.text;
     var text = squash(raw);
-    rowTextCache.set(el, { len: raw.length, text: text });
+    rowTextCache.set(el, { len: raw.length, text: text, content: contentOnly(text) });
     return text;
+  }
+
+  /** 同一行只算一次的内容指纹（Markdown 无关）。 */
+  function contentRow(el) {
+    if (!rowTextCache) rowTextCache = new WeakMap();
+    var raw = String(el.textContent || "");
+    var hit = rowTextCache.get(el);
+    if (hit && hit.len === raw.length && typeof hit.content === "string") return hit.content;
+    var text = squash(raw);
+    var content = contentOnly(text);
+    rowTextCache.set(el, { len: raw.length, text: text, content: content });
+    return content;
   }
 
   /** 给人看的定位标签，以「轮」为单位。
@@ -656,17 +677,43 @@
   }
 
   /** 整行比对：key 是压扁后的长前缀，只有整条消息都包含它才算命中。
-   *  最小探测长度 32 字：24 字太短，两条不同消息共享同一段短前缀时会认错行。 */
+   *  最小探测长度 32 字：24 字太短，两条不同消息共享同一段短前缀时会认错行。
+   *  严格比对失手后再走「内容指纹」比对（剥掉 Markdown 标记），
+   *  否则带格式的长消息永远匹配不上——实测 rows=934 已覆盖目标却报 time-cap。 */
   function matchRowByKey(key, only) {
     if (!key || key.length < 8) return null;
     var rows = only && only.length ? only : topRows();
+    var i;
     for (var len = key.length; len >= Math.min(32, key.length); len -= 8) {
       var probe = key.slice(0, len);
-      for (var i = 0; i < rows.length; i += 1) {
+      for (i = 0; i < rows.length; i += 1) {
         if (squashedRow(rows[i]).indexOf(probe) >= 0) return rows[i];
       }
     }
+    // 内容指纹：16 字起步（再短就容易撞上无关行）
+    var ck = contentOnly(key);
+    if (ck.length >= 16) {
+      for (var clen = Math.min(ck.length, 96); clen >= 16; clen -= 8) {
+        var cprobe = ck.slice(0, clen);
+        for (i = 0; i < rows.length; i += 1) {
+          if (contentRow(rows[i]).indexOf(cprobe) >= 0) return rows[i];
+        }
+      }
+    }
     return null;
+  }
+
+  /** 诊断用：有多少行「内容上」像目标，但严格比对没认出来。
+   *  nearMiss=0 说明那段原文压根没渲染进 DOM（长消息截断），nearMiss>0 说明是比对太严。 */
+  function countNearMisses(rows, key) {
+    var ck = contentOnly(key);
+    if (ck.length < 12) return { probe: "", hits: 0 };
+    var probe = ck.slice(0, 12);
+    var hits = 0;
+    for (var i = 0; i < rows.length; i += 1) {
+      if (contentRow(rows[i]).indexOf(probe) >= 0) hits += 1;
+    }
+    return { probe: probe, hits: hits };
   }
 
   function hasSize(el) {
@@ -844,6 +891,7 @@
     if (rows.length < total - ordinal + 1) return null;   // 还没加载到那一条
     var idx = ordinal - (total - rows.length + 1);
     var prefix = String(key || "").slice(0, 16);
+    var cprefix = contentOnly(key).slice(0, 16);
     // DOM 行数与消息条数并非严格 1:1（工具调用被折叠、长消息被拆行），
     // 所以下标会小幅漂移：以 idx 为中心试 ±3 行，命中前缀的才算数。
     var offsets = [0, -1, 1, -2, 2, -3, 3];
@@ -852,7 +900,10 @@
       if (j < 0 || j >= rows.length) continue;
       var cand = rows[j];
       if (!cand) continue;
-      if (prefix && squashedRow(cand).indexOf(prefix) < 0) continue;
+      var okStrict = prefix && squashedRow(cand).indexOf(prefix) >= 0;
+      // 严格前缀失手时，用内容指纹再确认一次（带 Markdown 的原文只能这么认）
+      var okContent = !okStrict && cprefix.length >= 8 && contentRow(cand).indexOf(cprefix) >= 0;
+      if (!okStrict && !okContent) continue;
       lastOrdinalIndex = j;
       return cand;
     }
@@ -935,6 +986,16 @@
 
       var byKey = matchRowByKey(key, rows);
       if (byKey) return { row: byKey, rounds: rounds, loads: loads, via: "row-window", trace: trace, rows: rows.length };
+
+      // 2.5) 行数已经覆盖到目标序号，但文字比对不上（长消息被截断、渲染与原文差异大）。
+      //      这时「落到大致位置并说明」远好过完全没反应——实测 rows=934 已覆盖却报 time-cap。
+      if (rows.length >= (hit.total || 0) - hit.ordinal + 1) {
+        var approxIdx = hit.ordinal - ((hit.total || 0) - rows.length + 1);
+        if (approxIdx >= 0 && approxIdx < rows.length) {
+          trace.push({ r: rounds, approx: approxIdx, rows: rows.length, near: countNearMisses(rows, key) });
+          return { row: rows[approxIdx], rounds: rounds, loads: loads, via: "ordinal-approx", trace: trace, rows: rows.length };
+        }
+      }
 
       // 2) 只按两个硬条件收手：批数上限、或真的没得加载了。
       //    旧版这里拿 need（消息条数）跟 rows.length + MAX_LOADS*20（DOM 行数）比，
@@ -1039,6 +1100,9 @@
     }
     if (walked.row) {
       await revealEl(walked.row, toastFn, quiet, chunks, label);
+      if (!quiet && toastFn && walked.via === "ordinal-approx") {
+        toastFn(label + " · 已按序号定位（这行文字与原文有出入，可能差一两条）");
+      }
       beacon("jump-hit", {
         via: walked.via,
         ordinal: hit.ordinal,
@@ -1066,6 +1130,9 @@
       ordinal: hit.ordinal,
       total: hit.total,
       rows: topRows().length,
+      // 诊断关键：覆盖到了没有？内容上像不像？区分「没翻到」和「翻到了但没认出」
+      coverage: (hit.total || 0) - topRows().length + 1,
+      near: countNearMisses(topRows(), key),
       key: key.slice(0, 60),
       chunks: chunks,
       scrollHeight: scroller.scrollHeight,
