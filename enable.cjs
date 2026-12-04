@@ -1,3 +1,17 @@
+
+// —— 作者本机运维脚本护栏 ——
+{
+  const user = String(process.env.USERNAME || process.env.USER || '').toLowerCase();
+  if (user !== 'lai.zx' && process.env.DSH_COMMAND_LOCAL_OK !== '1') {
+    console.error(
+      '这是 dsh-command 作者本机专用的运维脚本，会直接改写 ~/.dsh/profiles/desktop。\n' +
+        '别人的机器上请改用 DSH 设置 → 插件 → 安装（见 INSTALL-FOR-AI.md）。\n' +
+        '确实要执行请设置环境变量 DSH_COMMAND_LOCAL_OK=1。'
+    );
+    process.exit(3);
+  }
+}
+
 // 把「已安装但没启用」的插件重新加回 dsh.profile.bundles。
 //
 // 背景：DSH 的插件树只从 profile 的 dsh.profile.bundles 组装（dsh-app-boot/lib/index.js）。

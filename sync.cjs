@@ -1,3 +1,17 @@
+
+// —— 作者本机运维脚本护栏 ——
+{
+  const user = String(process.env.USERNAME || process.env.USER || '').toLowerCase();
+  if (user !== 'lai.zx' && process.env.DSH_COMMAND_LOCAL_OK !== '1') {
+    console.error(
+      '这是 dsh-command 作者本机专用的运维脚本，会直接改写 ~/.dsh/profiles/desktop。\n' +
+        '别人的机器上请改用 DSH 设置 → 插件 → 安装（见 INSTALL-FOR-AI.md）。\n' +
+        '确实要执行请设置环境变量 DSH_COMMAND_LOCAL_OK=1。'
+    );
+    process.exit(3);
+  }
+}
+
 // 把工作区构建同步进 desktop profile，并校验哈希。
 //
 // 铁律（2026-12-02 的事故换来的）：

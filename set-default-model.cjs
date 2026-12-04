@@ -1,3 +1,17 @@
+
+// —— 作者本机运维脚本护栏 ——
+{
+  const user = String(process.env.USERNAME || process.env.USER || '').toLowerCase();
+  if (user !== 'lai.zx' && process.env.DSH_COMMAND_LOCAL_OK !== '1') {
+    console.error(
+      '这是 dsh-command 作者本机专用的运维脚本，会直接改写 ~/.dsh/profiles/desktop。\n' +
+        '别人的机器上请改用 DSH 设置 → 插件 → 安装（见 INSTALL-FOR-AI.md）。\n' +
+        '确实要执行请设置环境变量 DSH_COMMAND_LOCAL_OK=1。'
+    );
+    process.exit(3);
+  }
+}
+
 // 只做一件事：把默认模型指到一个真实存在、密钥可用的 provider。
 //
 // 为什么需要：dsh-base 的基线默认值是 provider: deepseek-official / model: deepseek-flash，
