@@ -2,6 +2,8 @@
 
 English | [中文](./README.md)
 
+[![test](https://github.com/Mikasa1124/dsh-command/actions/workflows/test.yml/badge.svg)](https://github.com/Mikasa1124/dsh-command/actions/workflows/test.yml)
+
 A **Ctrl+Shift+P command palette** for DeepSeek Harness: one box that searches the last 30 turns of the current conversation, runs built-in actions, and runs slash commands — `↑↓` to pick, `Enter` to run.
 
 It does exactly three things: **find that sentence and jump to it**, **turn frequent operations into one line**, **stop memorising slash commands**.

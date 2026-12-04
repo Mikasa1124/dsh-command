@@ -2,6 +2,8 @@
 
 [English](./README.en.md) | 中文
 
+[![test](https://github.com/Mikasa1124/dsh-command/actions/workflows/test.yml/badge.svg)](https://github.com/Mikasa1124/dsh-command/actions/workflows/test.yml)
+
 DeepSeek Harness 的 **Ctrl+Shift+P 命令面板**：一个框，搜当前会话最近 30 轮的原文、跑内置动作和斜杠命令，↑↓ 选、Enter 执行。
 
 只管三件事：**在本会话里找到那句话并跳过去**、**把常用操作变成一句话**、**不用背斜杠命令**。
