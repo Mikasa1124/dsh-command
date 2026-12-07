@@ -9,9 +9,26 @@ const { spawnSync } = require('node:child_process');
 
 const root = __dirname.replace(/[\\/]tools$/, '');
 const logFile = path.join(root, 'install-after-exit.log');
+const lockFile = path.join(root, '.install.lock');
 const TASK = 'dsh-command-install';
 const WINDOW_MS = 90 * 1000;
 const STEP_MS = 2000;
+
+// 计划任务每分钟拉起一次，而每轮要守 90 秒：没有锁就会同时跑两三个循环。
+// 写文件本身是 tmp+rename 原子的，但重复扫描纯属浪费，也把日志搅乱。
+try {
+  const st = fs.statSync(lockFile);
+  if (Date.now() - st.mtimeMs < 3 * 60 * 1000) process.exit(0); // 上一轮还在守，直接退出
+  fs.unlinkSync(lockFile);
+} catch { /* 没有锁文件，正常 */ }
+try {
+  fs.writeFileSync(lockFile, String(process.pid), { flag: 'wx' });
+} catch {
+  process.exit(0); // 抢锁失败＝别的实例正在守
+}
+process.on('exit', () => {
+  try { fs.unlinkSync(lockFile); } catch { /* ignore */ }
+});
 
 function log(line) {
   const stamp = new Date().toISOString().replace('T', ' ').slice(0, 19);

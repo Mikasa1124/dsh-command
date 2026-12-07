@@ -582,10 +582,44 @@ function searchSession(sessionId, query, limit, budget, expectedTitle) {
       time: m.time,
       snippet: (from > 0 ? '…' : '') + m.text.slice(from, to).replace(/\s+/g, ' ') + (to < m.text.length ? '…' : ''),
       needle: m.text.slice(from, to).replace(/\s+/g, ' ').trim(),
+      // 分组键必须是「查询实际匹配到的那段文字」，不能用带 ±60 上下文的 needle：
+      // 同一句话在不同消息里前后文不同，用 needle 分组永远分不到一起（实测 3 处各算 1 处）。
+      // 太短的查询（2~3 字）几乎每条消息都含，分组只会造成噪音，所以要求 ≥8 个内容字符。
+      _spanFold: (function () {
+        const s = m.text.slice(at, at + span).toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
+        return s.length >= 8 ? s : '';
+      })(),
     });
   }
   // 越近的越相关，但都带着序号，跳转靠它
   hits.sort((a, b) => b.ordinal - a.ordinal);
+  // 同一段文字在会话里可能出现多次（我引用了原文、会话压缩摘要复述了它）。
+  // 面板若只按「最近优先」排，用户回车就会落到最后一次复述上，而不是原文。
+  // 这里给每条命中标出「同内容共有几处、这是第几处、哪一处最早」，让他能选。
+  {
+    const groups = new Map();
+    for (const h of hits) {
+      const k = h._spanFold || '';
+      h._dupKey = k;
+      if (!k) continue;
+      const g = groups.get(k) || [];
+      g.push(h);
+      groups.set(k, g);
+    }
+    for (const g of groups.values()) {
+      if (g.length < 2) continue;
+      // 组内按序号升序：第一个是最早出现的，也就是「原文」
+      const ordered = g.slice().sort((a, b) => a.ordinal - b.ordinal);
+      ordered.forEach((h, i) => {
+        h.dupCount = ordered.length;
+        h.dupRank = i + 1;
+        h.dupOldest = i === 0;
+        h.dupOldestOrdinal = ordered[0].ordinal;
+        h.dupOrdinals = ordered.map((x) => x.ordinal);
+      });
+    }
+    for (const h of hits) { delete h._dupKey; delete h._spanFold; }
+  }
   // 从末尾往前数第 RECENT_TURNS 个 user 消息，窗口就从它开始
   let userSeen = 0;
   let windowStart = 1;

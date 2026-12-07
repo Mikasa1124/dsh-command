@@ -638,5 +638,25 @@ check('查询归一化要有第三层：忽略全部标点的内容指纹', () =
   return true;
 });
 
+// 实测踩过：搜索句被我前一条消息原样复述过，面板按「最近优先」排，
+// 回车落到复述上——用户看到的是「跳到你写的那条」，而不是原文。
+// 所以命中必须标出「共几处 / 第几处 / 哪处最早」，让人能自己选对。
+check('同一段文字多处命中时必须标出「原文」与「第几处」', () => {
+  if (!host.includes('h.dupOldest = i === 0;')) return '宿主没标出最早一处';
+  if (!host.includes('h.dupRank = i + 1;')) return '宿主没标出这是第几处';
+  if (!host.includes('h.dupCount = ordered.length;')) return '宿主没标出同内容共几处';
+  if (!host.includes('h.dupOldestOrdinal = ordered[0].ordinal;')) return '宿主没给出原文序号';
+  if (!host.includes('delete h._dupKey;')) return '临时字段没清理，会漏进响应';
+  if (!host.includes('delete h._spanFold;')) return '分组键字段没清理';
+  if (!host.includes('_spanFold: (function () {')) return '分组键没用「查询匹配到的文字」';
+  // 分组键必须是匹配到的那段文字：用带 ±60 上下文的 needle 分组，同一句话永远分不到一起
+  if (!host.includes("s.length >= 8 ? s : ''")) return '分组键缺长度下限，短查询会被拆散';
+  if (!client.includes('function dupNote(hit)')) return '缺 dupNote 展示函数';
+  if (!client.includes('原文（同内容 ')) return '最早一处没有明确标成原文';
+  if (!client.includes('同内容第 ')) return '重复处没有标第几处';
+  if (!client.includes('turnLabel(hit) + dupNote(hit)')) return 'dupNote 没接进列表标签';
+  return true;
+});
+
 console.log('\n' + (failures.length ? '失败 ' + failures.length + ' 项：\n  ' + failures.join('\n  ') : '全部通过 (' + pass + ' 项)'));
 process.exit(failures.length ? 1 : 0);

@@ -523,7 +523,7 @@
               id: "hit-" + i + "-" + hit.ordinal,
               kind: "message",
               label: hit.snippet,
-              detail: (hit.role === "user" ? "你" : "助手") + " · " + turnLabel(hit),
+              detail: (hit.role === "user" ? "你" : "助手") + " · " + turnLabel(hit) + dupNote(hit),
               hit: Object.assign({}, hit, { windowStart: cutoff + 1 }),
             };
           }),
@@ -649,6 +649,16 @@
     var content = contentOnly(text);
     rowTextCache.set(el, { len: raw.length, text: text, content: content });
     return content;
+  }
+
+  /** 同一段文字出现多处时的说明。
+   *  实测踩过：搜索的句子被我前一条消息原样复述过，面板按「最近优先」排，
+   *  回车就落到复述上，用户看到的是「跳到我写的那条」，而不是原文。
+   *  所以把「共几处、这是第几处、哪处最早」直接写在标签里，让用户能选。 */
+  function dupNote(hit) {
+    if (!hit || !hit.dupCount || hit.dupCount < 2) return "";
+    if (hit.dupOldest) return " · 原文（同内容 " + hit.dupCount + " 处中最早）";
+    return " · 同内容第 " + hit.dupRank + "/" + hit.dupCount + " 处，原文在第 " + hit.dupOldestOrdinal + " 条";
   }
 
   /** 给人看的定位标签，以「轮」为单位。
