@@ -642,10 +642,19 @@ function searchSession(sessionId, query, limit, budget, expectedTitle) {
     segNo[i + 1] = seg;
   }
   const turnCount = tn || userSeen;
+  // 全会话一共有多少「轮」（真实提问数）。DOM 的行带 data-chat-turn，是**绝对轮次**，
+  // 所以跳转必须给出绝对轮次才能对上；只给窗口内第几轮，客户端无从换算。
+  let turnTotal = 0;
+  for (let i = 0; i < entry.messages.length; i += 1) {
+    const m = entry.messages[i];
+    if (m.role === 'user' && !isMetaUser(m.text)) turnTotal += 1;
+  }
   for (const h of hits) {
     h.turn = turnNo[h.ordinal] || 0;
     h.seg = segNo[h.ordinal] || 0;
     h.turnCount = turnCount;
+    // 窗口内第 turn 轮 → 绝对第几轮（DOM 里 data-chat-turn 用的就是这个编号）
+    h.turnAbs = h.turn > 0 && turnTotal > 0 ? turnTotal - turnCount + h.turn : 0;
   }
   return {
     hits: hits.slice(0, max),
@@ -656,6 +665,7 @@ function searchSession(sessionId, query, limit, budget, expectedTitle) {
     windowStart,
     turns: userSeen,
     turnCount,
+    turnTotal,
     recentTurns: RECENT_TURNS,
     metaUsers: entry.messages.filter((m) => m.role === 'user' && isMetaUser(m.text)).length,
   };

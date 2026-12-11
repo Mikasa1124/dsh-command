@@ -661,6 +661,53 @@
     return " · 同内容第 " + hit.dupRank + "/" + hit.dupCount + " 处，原文在第 " + hit.dupOldestOrdinal + " 条";
   }
 
+  /** 会话列表是虚拟化的：DOM 只挂最近若干轮，行数远少于消息数（实测 3362 条消息 / 145 行）。
+   *  行上带 data-chat-turn（该行属于第几轮），这是唯一可靠的锚点。
+   *  DOM 的轮次编号与宿主的总轮数基准不同（实测 DOM 192 / 宿主 220），
+   *  所以只能用「相对偏移」：目标轮 = DOM 最大轮 −（窗口轮数 − 命中轮次）。 */
+  function domRowTurns(rows) {
+    var out = [];
+    for (var i = 0; i < rows.length; i += 1) {
+      var t = Number(rows[i].getAttribute && rows[i].getAttribute("data-chat-turn"));
+      if (Number.isFinite(t) && t > 0) out.push({ el: rows[i], t: t });
+    }
+    return out;
+  }
+
+  function targetDomTurn(hit, rows) {
+    if (!hit || !hit.turn || !hit.turnCount) return 0;
+    var list = domRowTurns(rows || topRows());
+    if (!list.length) return 0;
+    var max = 0;
+    for (var i = 0; i < list.length; i += 1) if (list[i].t > max) max = list[i].t;
+    var back = hit.turnCount - hit.turn;
+    return max - back;
+  }
+
+  /** 按轮定位。返回：
+   *   { row, via }  命中
+   *   { keep: true } 目标轮还没挂载，需要继续往前加载
+   *   null          这一轮压根没有 data-chat-turn（旧版应用），交给文本比对 */
+  function rowByTurn(hit, key) {
+    var rows = topRows();
+    var list = domRowTurns(rows);
+    if (!list.length) return null;
+    var target = targetDomTurn(hit, rows);
+    if (!target) return null;
+    var sameTurn = [];
+    var min = Infinity;
+    for (var i = 0; i < list.length; i += 1) {
+      if (list[i].t < min) min = list[i].t;
+      if (list[i].t === target) sameTurn.push(list[i].el);
+    }
+    if (!sameTurn.length) return min <= target ? { keep: true } : { keep: true };
+    var byKey = matchRowByKey(key, sameTurn);
+    if (byKey) return { row: byKey, via: "turn-match", target: target };
+    // 同轮但文字对不上（长消息被截断/折叠）：落在该轮最后一段，位置就是对的
+    return { row: sameTurn[sameTurn.length - 1], via: "turn", target: target };
+  }
+
+
   /** 给人看的定位标签，以「轮」为单位。
    *  一轮 = 1 次真实提问 + 它后面的所有回复分片（实测中位 8 条、平均 13.9 条），
    *  所以「第 2213 / 2787 条」对人毫无意义，「第 18 / 30 轮」才有。
@@ -997,14 +1044,23 @@
       var byKey = matchRowByKey(key, rows);
       if (byKey) return { row: byKey, rounds: rounds, loads: loads, via: "row-window", trace: trace, rows: rows.length };
 
-      // 2.5) 行数已经覆盖到目标序号，但文字比对不上（长消息被截断、渲染与原文差异大）。
-      //      这时「落到大致位置并说明」远好过完全没反应——实测 rows=934 已覆盖却报 time-cap。
-      if (rows.length >= (hit.total || 0) - hit.ordinal + 1) {
+      // 2.5) 只有「行数 ≈ 消息数」时才敢用序号近似：虚拟化列表里行数是几十上百，
+      //      消息数是几千，拿总条数减行数算下标得到的完全是别的位置（实测跳到第 138 行、目标不在那儿）。
+      var coverageOk = (hit.total || 0) > 0 && rows.length >= (hit.total || 0) * 0.9;
+      if (coverageOk && rows.length >= (hit.total || 0) - hit.ordinal + 1) {
         var approxIdx = hit.ordinal - ((hit.total || 0) - rows.length + 1);
         if (approxIdx >= 0 && approxIdx < rows.length) {
           trace.push({ r: rounds, approx: approxIdx, rows: rows.length, near: countNearMisses(rows, key) });
           return { row: rows[approxIdx], rounds: rounds, loads: loads, via: "ordinal-approx", trace: trace, rows: rows.length };
         }
+      }
+
+      // 1.6) 按轮定位：虚拟化列表里行 ≠ 消息，序号换算一定错；
+      //      data-chat-turn 才是可靠锚点。目标轮没挂载就继续往前加载。
+      var byTurn = rowByTurn(hit, key);
+      if (byTurn && byTurn.row) {
+        trace.push({ r: rounds, turn: byTurn.target, rows: rows.length, via: byTurn.via });
+        return { row: byTurn.row, rounds: rounds, loads: loads, via: byTurn.via, trace: trace, rows: rows.length };
       }
 
       // 2) 只按两个硬条件收手：批数上限、或真的没得加载了。
@@ -1474,11 +1530,16 @@
     // 命中那句就留在屏幕边缘（实测 height:1029 / ratio:0.85 那次）。
     var focus = focusBoxInRow(el, chunks);
     if (focus && !quiet) {
+      // 用「滚动容器」而不是 window.innerHeight：应用是右侧滚动区，window 全高会把
+      // 屏幕外的矩形也判成「在中间」。实测长消息 1579px 时命中句落在屏幕上方之外。
+      var port0 = findScrollport();
+      var box0 = port0 ? port0.getBoundingClientRect() : { top: 0, bottom: window.innerHeight || 900, height: window.innerHeight || 900 };
       var fr = focus.rect;
-      var vh = window.innerHeight || 900;
-      if (fr.top < vh * 0.2 || fr.bottom > vh * 0.8) {
+      var bandTop = box0.top + box0.height * 0.15;
+      var bandBottom = box0.top + box0.height * 0.55;
+      if (fr.top < bandTop || fr.bottom > bandBottom) {
         try { focus.el.scrollIntoView({ block: "center" }); } catch (err) { /* ignore */ }
-        await sleep(120);
+        await sleep(150);
         focus = focusBoxInRow(el, chunks) || focus;
       }
     }
@@ -1705,7 +1766,21 @@
           return messages.concat(base);
         }, [actions, messages, query]);
 
-        useEffect(function () { setActive(0); }, [query, open]);
+        // 默认选中项：只要第一条命中属于「同内容多处」的分组，就把光标放到最早那处。
+        // 实测：我复述过的测试句会排在原文前面，回车就落到复述上——用户看到的是
+        // 「跳到你自己写的那条」，而不是他要找的原文。标签能提示，但默认项更省事。
+        useEffect(function () {
+          var first = items[0];
+          var pick = 0;
+          if (first && first.kind === "message" && first.hit && first.hit.dupCount > 1 && !first.hit.dupOldest) {
+            var oldest = first.hit.dupOldestOrdinal;
+            for (var i = 0; i < items.length; i += 1) {
+              var it = items[i];
+              if (it && it.kind === "message" && it.hit && it.hit.ordinal === oldest) { pick = i; break; }
+            }
+          }
+          setActive(pick);
+        }, [query, open, items]);
 
         var refresh = useCallback(function () {
           loadCurrentSession();
